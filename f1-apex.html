@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.18.2
+   极速弯心 APEX RACER · v0.18.3
    现代 F1：十车转播 HUD + 实时小地图 + 五灯起跑 + V6 高转声浪
+   v0.18.3：更新五队车手代码；实时榜完整显示P1~P10，
+          使用HAM/LEC等三字母代码，排位与完赛表同步；性能不变
    v0.18.2：撤掉固定发车顺位；AI排位圈速按车队倾向随机浮动，
           玩家真实圈速不改，正赛始终按实际排位成绩决定发车
    v0.18.1：发车顺位固定为梅奔→法拉利→迈凯伦→红牛→马丁；
@@ -359,11 +361,11 @@ var diffIdx = 1;
 
 // ---------- 赛车 ----------
 var TEAMS = [   // 五支车队，每队两个车位；team 是性能逻辑槽位，livery 才是涂装
-  { name:'法拉利', body:'#DC0000', wing:'#1a1a1a', nums:[16,55] },
-  { name:'红牛',   body:'#232B4E', wing:'#FFD34D', nums:[3,1] },
-  { name:'迈凯伦', body:'#FF8000', wing:'#16324F', nums:[4,81] },
-  { name:'梅奔',   body:'#1f1f1f', wing:'#00A19B', nums:[44,63] },
-  { name:'马丁',   body:'#00594F', wing:'#C8F542', nums:[14,18] }
+  { name:'法拉利', body:'#DC0000', wing:'#1a1a1a', nums:[44,16], codes:['HAM','LEC'] },
+  { name:'红牛',   body:'#232B4E', wing:'#FFD34D', nums:[1,6],   codes:['VER','HAD'] },
+  { name:'迈凯伦', body:'#FF8000', wing:'#16324F', nums:[81,4],  codes:['PIA','NOR'] },
+  { name:'梅奔',   body:'#1f1f1f', wing:'#00A19B', nums:[63,12], codes:['RUS','ANT'] },
+  { name:'马丁',   body:'#00594F', wing:'#C8F542', nums:[18,14], codes:['STR','ALO'] }
 ];
 var playerTeamIdx = 0;
 function liveryForSlot(i) {
@@ -373,11 +375,12 @@ function liveryForSlot(i) {
 }
 function teamStyle(c) { return TEAMS[c.livery == null ? liveryForSlot(c.team) : c.livery]; }
 function teamStyleBySlot(i) { return TEAMS[liveryForSlot(i)]; }
-function driverNumber(c) {
-  var T=teamStyle(c);
-  if (c.team===0) return T.nums[0];
-  return T.nums[c.livery===playerTeamIdx ? 1 : c.team%2];
+function driverIndex(c) {
+  if (c.team===0) return 0;
+  return c.livery===playerTeamIdx ? 1 : c.team%2;
 }
+function driverNumber(c) { return teamStyle(c).nums[driverIndex(c)]; }
+function driverCode(c) { return teamStyle(c).codes[driverIndex(c)]; }
 function selectPlayerTeam(k) {
   playerTeamIdx=((k%TEAMS.length)+TEAMS.length)%TEAMS.length;
 }
@@ -1507,20 +1510,18 @@ function drawBroadcastHUD() {
   ctx.fillStyle='#ffe14d';ctx.strokeStyle='#ffffff';ctx.lineWidth=1.2;ctx.beginPath();ctx.arc(mapX(me.x),mapY(me.y),4.5,0,Math.PI*2);ctx.fill();ctx.stroke();
   if(state!=='race')return;
 
-  // 转播式名次塔：前五+榜外玩家，差距为与前一辆车的估算时间差
-  var order=raceOrder(), rows=order.slice(0,5), mePos=order.indexOf(me);
-  if(mePos>=5)rows.push(me);
-  var x=16,y=67,w=188,h=31+rows.length*26;
+  // 转播式名次塔：完整显示10辆车的位置、三字母车手代码与前后车差距
+  var order=raceOrder(), rows=order;
+  var x=16,y=67,w=168,h=31+rows.length*26;
   ctx.fillStyle='rgba(8,12,17,0.82)';btnPath(x,y,w,h,7);ctx.fill();
-  ctx.fillStyle='#8e9aa4';ctx.font='bold 9px sans-serif';ctx.textAlign='left';ctx.fillText('LIVE TIMING',x+10,y+14);
+  ctx.fillStyle='#8e9aa4';ctx.font='bold 9px sans-serif';ctx.textAlign='left';ctx.fillText('LIVE TIMING · 10 CARS',x+10,y+14);
   ctx.textAlign='right';ctx.fillText('INTERVAL',x+w-9,y+14);
   for(i=0;i<rows.length;i++){
-    c=rows[i];var ry=y+31+i*26, actualPos=order.indexOf(c)+1;
+    c=rows[i];var ry=y+31+i*26;
     if(c.team===0){ctx.fillStyle='rgba(225,6,0,0.28)';ctx.fillRect(x+2,ry,w-4,25);}
     ctx.fillStyle=teamStyle(c).body;ctx.fillRect(x+5,ry+4,4,17);
-    ctx.fillStyle=c.team===0?'#ffe14d':'#d5dce0';ctx.font='bold 12px sans-serif';ctx.textAlign='left';ctx.fillText('P'+actualPos,x+14,ry+13);
-    ctx.fillStyle='#77858f';ctx.font='10px sans-serif';ctx.fillText(String(driverNumber(c)),x+43,ry+13);
-    ctx.fillStyle='#c5cdd2';ctx.font='11px sans-serif';ctx.fillText(teamStyle(c).name,x+69,ry+13);
+    ctx.fillStyle=c.team===0?'#ffe14d':'#d5dce0';ctx.font='bold 12px sans-serif';ctx.textAlign='left';ctx.fillText('P'+(i+1),x+14,ry+13);
+    ctx.fillStyle=c.team===0?'#ffe14d':'#f0f2f2';ctx.font='bold 13px sans-serif';ctx.fillText(driverCode(c),x+55,ry+13);
     ctx.fillStyle=c.team===0?'#ffe14d':'#9eabb4';ctx.font='10px sans-serif';ctx.textAlign='right';ctx.fillText(gapToAhead(c,order),x+w-8,ry+13);
   }
   ctx.textAlign='left';
@@ -1571,7 +1572,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 5 队 10 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.18.2',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.18.3',W-50,55);
 
   ctx.fillStyle='rgba(255,255,255,0.035)';btnPath(50,177,430,263,12);ctx.fill();
   drawTrackPreview(65,187,400,220);
@@ -1632,7 +1633,7 @@ function drawOver() {
   for (var i = 0; i < order.length; i++) {
     ctx.fillStyle = order[i].team === 0 ? '#ffe14d' : '#aab6c4';
     var col=Math.floor(i/5), row=i%5;
-    ctx.fillText('P' + (i + 1) + '  ' + teamStyle(order[i]).name +
+    ctx.fillText('P' + (i + 1) + '  ' + driverCode(order[i]) +
       (order[i].finished ? '  ' + fmtT(order[i].finishT) : '  未完赛'), CX-235+col*470, 430 + row * 34);
   }
   ctx.fillStyle = '#9fb0c2'; ctx.font = '16px sans-serif';
@@ -1647,7 +1648,7 @@ function drawQualRes() {
   for (var i = 0; i < qualOrder.length; i++) {
     var c = qualOrder[i], col=Math.floor(i/5), row=i%5;
     ctx.fillStyle = c.team === 0 ? '#ffe14d' : '#aab6c4';
-    ctx.fillText('P' + (i + 1) + '  ' + teamStyle(c).name + '  ' + (c.qBest ? fmtT(c.qBest) : '无成绩'), CX-235+col*470, 220 + row * 43);
+    ctx.fillText('P' + (i + 1) + '  ' + driverCode(c) + '  ' + (c.qBest ? fmtT(c.qBest) : '无成绩'), CX-235+col*470, 220 + row * 43);
   }
   ctx.fillStyle = '#D92B2B';
   btnPath(CX - 170, 570, 340, 62, 14); ctx.fill();
