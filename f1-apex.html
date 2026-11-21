@@ -15,12 +15,16 @@
 <body>
 <div id="wrap">
   <canvas id="cv" width="1100" height="750"></canvas>
-  <div id="hint"><b>↑/W</b> 油门 · <b>↓/S</b> 刹车 · <b>←→/AD</b> 转向 · <b>V</b> 镜头 · 菜单 <b>Q/E</b> 选赛道 <b>A/D</b> 选难度</div>
+  <div id="hint"><b>↑/W</b> 油门 · <b>↓/S</b> 刹车 · <b>←→/AD</b> 转向 · <b>V</b> 镜头 · 菜单 <b>Q/E</b> 选赛道 <b>A/D</b> 选难度 <b>Z/X</b> 选车队</div>
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.16.0
-   现代 F1 视觉重制：赛车空气动力细节 + 大奖赛赛道设施 + 分级车损
+   极速弯心 APEX RACER · v0.17.0
+   现代 F1：五车队十车正赛 + 可选涂装 + V6 涡轮混动高转声浪
+   v0.17.0：含玩家共10车、五队各2人；排位前法拉利/红牛/迈凯伦/梅奔/马丁
+          五队可选（Z/X或鼠标），仅改变涂装与号码，性能参数完全不挂钩
+   v0.16.1：发动机声浪重做——8500~15000rpm、8档转速回落、曲轴/点火谐波、
+          双层排气噪声、轻涡轮、油门负载与滤波联动；删除旧低频锯齿主波
    v0.16.0：窄鼻锥/碳纤维底板/Halo/多层翼片/软胎标识；五赛道独立环境、
           白线边界/砂石与沥青缓冲区/吸能护墙/弯号牌/制动牌/发车格/维修区；
           前翼/尾翼/车体/轮胎四区车损，碳纤维碎片与性能衰减；大厅与 HUD 重排
@@ -125,7 +129,7 @@ var TOTAL_LAPS = 5;
 var BD = { x0: 0, y0: 0, x1: 0, y1: 0 };
 var SEG0X = 1, SEG0Y = 0, SEG0OX = 0, SEG0OY = 0;
 var RUNOFFS = [], CORNERS = [], SCENERY = [], ASPHALT_MARKS = [];
-var GRID_OFFS = [[-60,-28],[-115,28],[-170,-28],[-225,28],[-280,-28],[-335,28],[-390,-28],[-445,28]];
+var GRID_OFFS = [[-60,-28],[-115,28],[-170,-28],[-225,28],[-280,-28],[-335,28],[-390,-28],[-445,28],[-500,-28],[-555,28]];
 var THEMES = {
   park:   { grass:'#35543a', stripe:'#416246', gravel:'#c8b287', runoff:'#557b7b', trees:'#24482e' },
   coast:  { grass:'#4e6947', stripe:'#5b7751', gravel:'#d0bd91', runoff:'#477d85', trees:'#345638' },
@@ -207,11 +211,10 @@ function nearestPt(px, py) {
   return { x: bx, y: by };
 }
 
-// ---------- 音效（按真实 F1 V6 涡轮混动数据调） ----------
-// 实测资料：转速上限 15000rpm；声能集中在 2~4kHz；V6 四冲程每转 3 次点火
-// → 点火基频 = rpm/60×3（约 460~750Hz）， scream 来自 4 倍谐波（≈2~3kHz），
-// 涡轮 10 万转以上叠一层 5~6.5kHz 的哨声
-var AC = null, engO = null, engO2 = null, engO3 = null, engF = null, engG = null, engG2 = null, engG3 = null;
+// ---------- 现代 F1 V6 涡轮混动声浪 ----------
+// 四冲程 V6 每转点火 3 次。振荡器使用曲轴频率 rpm/60，第 3/6/9 阶谐波形成
+// 450~750Hz 的点火主体；不再把 190Hz 锯齿波和次八度当成发动机。
+var AC = null, eng = null;
 function ac() {
   try {
     AC = AC || new (window.AudioContext || window.webkitAudioContext)();
@@ -219,38 +222,96 @@ function ac() {
   } catch (e) {}
   return AC;
 }
+var GEAR_SPEED = [0,40,80,120,160,200,240,285,335,380];
+var GEAR_RPM_LO = [8500,9800,10400,10900,11300,11700,12000,12200];
+var GEAR_RPM_HI = [13000,13300,13600,13900,14200,14500,14800,15000];
+function engineRPM(sp) {
+  sp = Math.max(0, sp || 0);
+  if (sp < 1) return { rpm:5200 + (kU() ? 2600 : 0), gear:0, load:kU() ? 1 : 0 };
+  var gear = 0;
+  while (gear < 7 && sp >= GEAR_SPEED[gear+1]) gear++;
+  var frac = Math.max(0, Math.min(1, (sp-GEAR_SPEED[gear])/(GEAR_SPEED[gear+1]-GEAR_SPEED[gear])));
+  var load = kU() ? 1 : (kD() ? 0.05 : 0.32);
+  return { rpm:GEAR_RPM_LO[gear]+(GEAR_RPM_HI[gear]-GEAR_RPM_LO[gear])*frac, gear:gear, load:load };
+}
+function engineWave(a, upper) {
+  var real = new Float32Array(25), imag = new Float32Array(25);
+  // 非均匀谐波模拟各缸点火与排气脉冲；刻意削弱连续整数谐波，避免电子尖叫
+  var orders = upper ? {1:0.30,2:0.14,3:0.08,4:0.04,6:0.025} :
+    {1:0.16,2:0.07,3:1.00,4:0.09,5:0.035,6:0.42,7:0.04,8:0.025,9:0.20,10:0.025,12:0.075,15:0.025};
+  for (var k in orders) imag[k] = orders[k];
+  return a.createPeriodicWave(real, imag, { disableNormalization:false });
+}
 function engineStart() {
-  var a = ac(); if (!a || engO) return;
-  // 低沉轰鸣取向：点火基频压低（190~340Hz）+ 低八度副波垫厚度 +
-  // 低通压到 1.5kHz 滤掉"电子味"毛刺，涡轮哨声只留若有若无的一层
-  engF = a.createBiquadFilter(); engF.type = 'lowpass'; engF.frequency.value = 1500; engF.Q.value = 0.6;
-  engG = a.createGain(); engG.gain.value = 0.05;      // 点火基频（锯齿波主体）
-  engG2 = a.createGain(); engG2.gain.value = 0.035;   // 低八度（轰鸣的厚度）
-  engG3 = a.createGain(); engG3.gain.value = 0.003;   // 涡轮哨声（很轻）
-  engO = a.createOscillator(); engO.type = 'sawtooth'; engO.frequency.value = 200;
-  engO2 = a.createOscillator(); engO2.type = 'sawtooth'; engO2.frequency.value = 100;
-  engO3 = a.createOscillator(); engO3.type = 'sine'; engO3.frequency.value = 3800;
-  engO.connect(engG); engG.connect(engF);
-  engO2.connect(engG2); engG2.connect(engF);
-  engO3.connect(engG3); engG3.connect(engF);
-  engF.connect(a.destination);
-  engO.start(); engO2.start(); engO3.start();
+  var a = ac(); if (!a || eng) return;
+  try {
+    var t = a.currentTime;
+    var master = a.createGain(); master.gain.setValueAtTime(0.0001,t);
+    master.gain.setTargetAtTime(0.52,t,0.08);
+    var comp = a.createDynamicsCompressor();
+    comp.threshold.value=-20; comp.knee.value=16; comp.ratio.value=4;
+    comp.attack.value=0.004; comp.release.value=0.16;
+    var hp = a.createBiquadFilter(); hp.type='highpass'; hp.frequency.value=105; hp.Q.value=0.55;
+    var lp = a.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=2900; lp.Q.value=0.45;
+    var shiftGain = a.createGain(); shiftGain.gain.value=1;
+    lp.connect(hp); hp.connect(shiftGain); shiftGain.connect(comp); comp.connect(master); master.connect(a.destination);
+
+    var osc = a.createOscillator(), osc2 = a.createOscillator();
+    osc.setPeriodicWave(engineWave(a,false)); osc2.setPeriodicWave(engineWave(a,true));
+    osc.frequency.value=90; osc2.frequency.value=270; osc2.detune.value=4;
+    var og = a.createGain(), og2 = a.createGain(); og.gain.value=0.16; og2.gain.value=0.042;
+    osc.connect(og); og.connect(lp); osc2.connect(og2); og2.connect(lp);
+
+    // 循环排气噪声分成低频燃烧厚度与高频喷射两层，避免纯净振荡器的“合成器味”
+    var len = Math.floor(a.sampleRate*1.5), buffer = a.createBuffer(1,len,a.sampleRate), data=buffer.getChannelData(0);
+    var last=0;
+    for (var i=0;i<len;i++) { var white=Math.random()*2-1; last=(last+0.035*white)/1.035; data[i]=white*0.32+last*2.1; }
+    var noise=a.createBufferSource(); noise.buffer=buffer; noise.loop=true;
+    var rumble=a.createBiquadFilter(); rumble.type='lowpass'; rumble.frequency.value=420;
+    var hiss=a.createBiquadFilter(); hiss.type='bandpass'; hiss.frequency.value=1700; hiss.Q.value=0.75;
+    var rg=a.createGain(), hg=a.createGain(); rg.gain.value=0.035; hg.gain.value=0.016;
+    noise.connect(rumble); rumble.connect(rg); rg.connect(lp);
+    noise.connect(hiss); hiss.connect(hg); hg.connect(lp);
+
+    var turbo=a.createOscillator(); turbo.type='sine'; turbo.frequency.value=3400;
+    var tg=a.createGain(); tg.gain.value=0.0008; turbo.connect(tg); tg.connect(lp);
+    osc.start(); osc2.start(); noise.start(); turbo.start();
+    eng={ master:master, lp:lp, osc:osc, osc2:osc2, og:og, og2:og2, noise:noise,
+      rg:rg, hg:hg, hiss:hiss, turbo:turbo, tg:tg, shiftGain:shiftGain, gear:-1,
+      sources:[osc,osc2,noise,turbo] };
+  } catch(e) { eng=null; }
 }
 function engineStop() {
-  if (engO) { try { engO.stop(); engO2.stop(); engO3.stop(); } catch(e){} engO = null; engO2 = null; engO3 = null; }
+  if (!eng || !AC) return;
+  try {
+    var old=eng, t=AC.currentTime;
+    old.master.gain.setTargetAtTime(0.0001,t,0.025);
+    for (var i=0;i<old.sources.length;i++) old.sources[i].stop(t+0.12);
+  } catch(e) {}
+  eng=null;
 }
 function engineTick(sp) {
-  if (!engO || !AC) return;
-  // 模拟 8 档变速箱：档内转速 3800→6400 爬升，升档回落；频率带 ±0.8% 抖动（不像电子音那么死）
-  var gear = Math.floor(sp / 55);
-  var frac = (sp - gear * 55) / 55;
-  var rpm = 3800 + gear * 350 + frac * 2600;
-  var wob = 1 + Math.sin(raceT * 47) * 0.008;
-  var f = rpm / 60 * 3 * wob;                  // 点火基频：190~340Hz
-  var t = AC.currentTime;
-  engO.frequency.setValueAtTime(f, t);
-  engO2.frequency.setValueAtTime(f * 0.5, t);          // 低八度垫厚度
-  engO3.frequency.setValueAtTime(1800 + rpm * 0.3, t); // 涡轮哨声随转速升高
+  if (!eng || !AC) return;
+  var r=engineRPM(sp), t=AC.currentTime;
+  if (r.gear!==eng.gear) {
+    if (eng.gear>=0) {                       // 换挡只短暂卸扭矩，不突然改变音色
+      eng.shiftGain.gain.setValueAtTime(0.68,t);
+      eng.shiftGain.gain.setTargetAtTime(1,t+0.018,0.025);
+    }
+    eng.gear=r.gear;
+  }
+  var wob=1+Math.sin(raceT*37)*0.0016+Math.sin(raceT*19)*0.001;
+  var crank=r.rpm/60*wob, fire=crank*3;
+  eng.osc.frequency.setTargetAtTime(crank,t,0.025);
+  eng.osc2.frequency.setTargetAtTime(fire,t,0.025);
+  eng.lp.frequency.setTargetAtTime(2200+r.load*900+(r.rpm/15000)*1100,t,0.06);
+  eng.og.gain.setTargetAtTime(0.105+r.load*0.065,t,0.04);
+  eng.og2.gain.setTargetAtTime(0.024+r.load*0.026,t,0.05);
+  eng.rg.gain.setTargetAtTime(0.020+r.load*0.020,t,0.05);
+  eng.hg.gain.setTargetAtTime(0.007+r.load*0.014,t,0.05);
+  eng.hiss.frequency.setTargetAtTime(900+r.rpm*0.072,t,0.07);
+  eng.turbo.frequency.setTargetAtTime(2500+r.rpm*0.17,t,0.08);
+  eng.tg.gain.setTargetAtTime(0.0003+r.load*0.0011*(r.rpm/15000),t,0.08);
 }
 function beep(f, dur, vol) {
   var a = ac(); if (!a) return;
@@ -283,17 +344,29 @@ var DIFFAI = [
 var diffIdx = 1;
 
 // ---------- 赛车 ----------
-var TEAMS = [   // 按真实 F1 车队涂装
-  { name:'你·法拉利', body:'#DC0000', wing:'#1a1a1a' },      // 法拉利：红+黑翼
-  { name:'红牛',      body:'#232B4E', wing:'#FFD34D' },      // 红牛：深藏青+黄翼
-  { name:'迈凯伦',    body:'#FF8000', wing:'#16324F' },      // 迈凯伦：木瓜橙+蓝黑翼
-  { name:'梅奔',      body:'#1f1f1f', wing:'#00A19B' },      // 梅赛德斯：深色+马石油青
-  { name:'马丁',      body:'#00594F', wing:'#C8F542' },      // 阿斯顿马丁：英伦绿+荧光翼
-  { name:'威廉姆斯',  body:'#E8ECF2', wing:'#005AFF' },      // 威廉姆斯：白+蓝翼
-  { name:'Alpine',   body:'#2293D1', wing:'#FF6EB4' },      // Alpine：蓝+粉翼
-  { name:'索伯',      body:'#181818', wing:'#52E252' }       // 索伯：黑+荧光绿
+var TEAMS = [   // 五支车队，每队两个车位；team 是性能逻辑槽位，livery 才是涂装
+  { name:'法拉利', body:'#DC0000', wing:'#1a1a1a', nums:[16,55] },
+  { name:'红牛',   body:'#232B4E', wing:'#FFD34D', nums:[3,1] },
+  { name:'迈凯伦', body:'#FF8000', wing:'#16324F', nums:[4,81] },
+  { name:'梅奔',   body:'#1f1f1f', wing:'#00A19B', nums:[44,63] },
+  { name:'马丁',   body:'#00594F', wing:'#C8F542', nums:[14,18] }
 ];
-var DRIVER_NUM = [16, 3, 4, 44, 14, 23, 10, 27];
+var playerTeamIdx = 0;
+function liveryForSlot(i) {
+  if (i === 0) return playerTeamIdx;
+  if (playerTeamIdx > 0 && i === playerTeamIdx * 2) return 0;
+  return Math.min(4, Math.floor(i / 2));
+}
+function teamStyle(c) { return TEAMS[c.livery == null ? liveryForSlot(c.team) : c.livery]; }
+function teamStyleBySlot(i) { return TEAMS[liveryForSlot(i)]; }
+function driverNumber(c) {
+  var T=teamStyle(c);
+  if (c.team===0) return T.nums[0];
+  return T.nums[c.livery===playerTeamIdx ? 1 : c.team%2];
+}
+function selectPlayerTeam(k) {
+  playerTeamIdx=((k%TEAMS.length)+TEAMS.length)%TEAMS.length;
+}
 var cars = [];
 function resetDamage(c) {
   c.dmg = { front:0, rear:0, body:0, tyres:0 };
@@ -302,7 +375,7 @@ function resetDamage(c) {
 }
 function mkCar(i, gx, gy) {
   var c = {
-    team: i, x: gx, y: gy, angle: 0, speed: 0, latS: 0,
+    team: i, livery: liveryForSlot(i), x: gx, y: gy, angle: 0, speed: 0, latS: 0,
     lap: 0, lastSeg: SEGN - 2, lapT: 0, bestLap: 0,
     aiSkill: 0.97 + i * 0.035, finished: false, finishT: 0,
     offT: 0, rejoinX: 0, rejoinY: 0, prevX: gx, prevY: gy, passSide: 0, passOffset: 0, relT: 0, qLaps: 0, qBest: 0
@@ -326,7 +399,7 @@ var raceT = 0, startLights = 0;
 
 function startRace() {
   cars = [];
-  var offs = GRID_OFFS;   // 发车格 8 位（相对起点线：沿道后退/横向交错）
+  var offs = GRID_OFFS;   // 发车格 10 位（相对起点线：沿道后退/横向交错）
   var nx = -SEG0Y, ny = SEG0X;
   for (var i = 0; i < offs.length; i++) {
     var s = START_S + offs[i][0], l = offs[i][1];
@@ -357,7 +430,7 @@ function finishQual() {
   // AI 不用真跑：按你的最快圈 ±1 秒内各编一个成绩
   var me = player();
   var base = me.qBest || 30;
-  for (var i = 1; i < 8; i++) {
+  for (var i = 1; i < 10; i++) {
     var c = mkCar(i, 0, 0);
     c.qBest = base + (Math.random() * 2 - 1);      // ±1 秒，不夸张也不放水
     cars.push(c);
@@ -396,6 +469,8 @@ addEventListener('keydown', function (e) {
     if (k === 'd' || k === 'arrowright') diffIdx = (diffIdx + 1) % 3;
     if (k === 'q') selectTrack(trackIdx + 2);
     if (k === 'e') selectTrack(trackIdx + 1);
+    if (k === 'z') selectPlayerTeam(playerTeamIdx + TEAMS.length - 1);
+    if (k === 'x') selectPlayerTeam(playerTeamIdx + 1);
     if (k === 'enter') startQual();
   } else if (state === 'race') {
     if (k === 'v') camMode = 1 - camMode;            // 比赛中 V 切镜头
@@ -1131,16 +1206,16 @@ function drawPitComplex() {
   ctx.strokeStyle='#454b50'; ctx.lineWidth=48; ctx.stroke();
   ctx.strokeStyle='rgba(255,255,255,0.7)'; ctx.lineWidth=2; ctx.setLineDash([14,14]);
   ctx.beginPath(); ctx.moveTo(START_S-340,150); ctx.lineTo(START_S+420,150); ctx.stroke(); ctx.setLineDash([]);
-  // 八间维修间与队色门楣，背后是人行道和围挡
+  // 十个维修间与队色门楣，背后是人行道和围挡
   ctx.fillStyle='#c9cdcb'; ctx.fillRect(START_S-385,190,850,16);
-  for (var i=0;i<8;i++) {
-    var x=START_S-365+i*102;
-    ctx.fillStyle='#20262b'; ctx.fillRect(x,205,94,54);
-    ctx.fillStyle=TEAMS[i].body; ctx.fillRect(x+3,208,88,8);
-    ctx.fillStyle='#0d1216'; ctx.fillRect(x+12,221,70,31);
-    ctx.strokeStyle='#667077'; ctx.lineWidth=1; ctx.strokeRect(x+12,221,70,31);
+  for (var i=0;i<10;i++) {
+    var x=START_S-365+i*82;
+    ctx.fillStyle='#20262b'; ctx.fillRect(x,205,74,54);
+    ctx.fillStyle=teamStyleBySlot(i).body; ctx.fillRect(x+3,208,68,8);
+    ctx.fillStyle='#0d1216'; ctx.fillRect(x+8,221,58,31);
+    ctx.strokeStyle='#667077'; ctx.lineWidth=1; ctx.strokeRect(x+8,221,58,31);
     ctx.fillStyle='rgba(255,255,255,0.75)'; ctx.font='bold 9px sans-serif'; ctx.textAlign='center';
-    ctx.fillText('PIT '+(i+1),x+47,240);
+    ctx.fillText('PIT '+(i+1),x+37,240);
   }
   ctx.fillStyle='#e7e9e6'; ctx.fillRect(START_S-390,260,860,5);
   ctx.fillStyle='#343b40'; ctx.font='bold 13px sans-serif'; ctx.textAlign='left';
@@ -1237,7 +1312,7 @@ function drawTrack() {
   ctx.restore();
 }
 function drawCar(c) {
-  var T=TEAMS[c.team], d=c.dmg||{front:0,rear:0,body:0,tyres:0};
+  var T=teamStyle(c), d=c.dmg||{front:0,rear:0,body:0,tyres:0};
   var carbon='#14191d', tyre='#0b0e10', rim='#69737a';
   ctx.save(); ctx.translate(c.x,c.y); ctx.rotate(c.angle); ctx.scale(1.4,1.4);
   ctx.fillStyle='rgba(0,0,0,0.32)'; ctx.beginPath(); ctx.ellipse(-1,2,27,15,0,0,Math.PI*2); ctx.fill();
@@ -1300,7 +1375,7 @@ function drawCar(c) {
   ctx.beginPath(); ctx.ellipse(-3.2,0,6.7,5.25,0,0,Math.PI*2); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(3.2,0); ctx.lineTo(-0.2,0); ctx.stroke();
   ctx.fillStyle='#f4f5ef'; ctx.font='bold 5px sans-serif'; ctx.textAlign='center';
-  ctx.fillText(String(DRIVER_NUM[c.team]),-12,1.8);
+  ctx.fillText(String(driverNumber(c)),-12,1.8);
   if (d.body>22) {
     ctx.strokeStyle='rgba(225,228,223,0.65)'; ctx.lineWidth=0.75;
     ctx.beginPath(); ctx.moveTo(-8,-6); ctx.lineTo(-1,-3.5); ctx.moveTo(-5,6); ctx.lineTo(2,4); ctx.stroke();
@@ -1413,28 +1488,36 @@ function drawMenu() {
   ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillStyle='#8d99a4';ctx.font='bold 13px sans-serif';
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
-  ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 视觉重制 · 单人排位 · 8 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.16.0',W-50,55);
+  ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 5 队 10 车正赛',52,148);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.17.0',W-50,55);
 
   ctx.fillStyle='rgba(255,255,255,0.035)';btnPath(50,177,430,263,12);ctx.fill();
   drawTrackPreview(65,187,400,220);
   ctx.textAlign='left';ctx.fillStyle='#75838e';ctx.font='11px sans-serif';ctx.fillText('CIRCUIT MAP  /  红点为主直道起点',72,421);
 
-  ctx.fillStyle='#f2f3ef';ctx.font='bold 32px sans-serif';ctx.fillText(TRACKS[trackIdx].name,520,195);
-  ctx.fillStyle='#e10600';ctx.font='bold 16px sans-serif';ctx.fillText(TRACKS[trackIdx].en,520,229);
-  ctx.fillStyle='#9ca8b1';ctx.font='16px sans-serif';ctx.fillText(TRACKS[trackIdx].tag+'赛道',520,260);
-  ctx.fillStyle='#687680';ctx.font='13px sans-serif';ctx.fillText('排位 2 个飞驰圈  ·  正赛 '+TOTAL_LAPS+' 圈  ·  渐进式车损',520,286);
-  ctx.fillStyle='#8d99a4';ctx.font='bold 12px sans-serif';ctx.fillText('AI 难度  /  A D',520,322);
-  for(var i=0;i<3;i++){
-    var bx=520+i*166,by=340;
-    ctx.fillStyle=i===diffIdx?'rgba(225,6,0,0.18)':'rgba(255,255,255,0.06)';btnPath(bx,by,150,48,7);ctx.fill();
-    if(i===diffIdx){ctx.strokeStyle='#e10600';ctx.lineWidth=1.5;ctx.stroke();}
-    ctx.fillStyle=i===diffIdx?'#ffffff':'#9aa6af';ctx.font='bold 17px sans-serif';ctx.textAlign='center';ctx.fillText(DIFFAI[i].label,bx+75,by+25);
-    (function(idx){BTNS.push({x:bx,y:by,w:150,h:48,fn:function(){diffIdx=idx;}});})(i);
+  ctx.fillStyle='#f2f3ef';ctx.font='bold 30px sans-serif';ctx.fillText(TRACKS[trackIdx].name,520,188);
+  ctx.fillStyle='#e10600';ctx.font='bold 15px sans-serif';ctx.fillText(TRACKS[trackIdx].en,520,218);
+  ctx.fillStyle='#9ca8b1';ctx.font='14px sans-serif';ctx.fillText(TRACKS[trackIdx].tag+'赛道 · 排位 2 圈 · 正赛 '+TOTAL_LAPS+' 圈',520,244);
+  ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText('你的车队 / Z X · 只换涂装，性能完全一致',520,270);
+  for(var pi=0;pi<TEAMS.length;pi++){
+    var px=520+pi*98,py=282,PT=TEAMS[pi];
+    ctx.fillStyle=PT.body;btnPath(px,py,90,42,6);ctx.fill();
+    ctx.fillStyle=PT.wing;ctx.fillRect(px+5,py+36,80,3);
+    if(pi===playerTeamIdx){ctx.strokeStyle='#ffffff';ctx.lineWidth=2;ctx.stroke();}
+    ctx.fillStyle='#ffffff';ctx.font='bold 14px sans-serif';ctx.textAlign='center';ctx.fillText(PT.name,px+45,py+20);
+    (function(idx){BTNS.push({x:px,y:py,w:90,h:42,fn:function(){selectPlayerTeam(idx);}});})(pi);
   }
-  ctx.fillStyle='#e10600';btnPath(520,408,482,58,8);ctx.fill();
-  ctx.fillStyle='#fff';ctx.font='bold 21px sans-serif';ctx.textAlign='center';ctx.fillText('进入排位赛   ENTER',761,438);
-  BTNS.push({x:520,y:408,w:482,h:58,fn:startQual});
+  ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText('AI 难度 / A D',520,349);
+  for(var i=0;i<3;i++){
+    var bx=520+i*166,by=360;
+    ctx.fillStyle=i===diffIdx?'rgba(225,6,0,0.18)':'rgba(255,255,255,0.06)';btnPath(bx,by,150,38,7);ctx.fill();
+    if(i===diffIdx){ctx.strokeStyle='#e10600';ctx.lineWidth=1.5;ctx.stroke();}
+    ctx.fillStyle=i===diffIdx?'#ffffff':'#9aa6af';ctx.font='bold 15px sans-serif';ctx.textAlign='center';ctx.fillText(DIFFAI[i].label,bx+75,by+20);
+    (function(idx){BTNS.push({x:bx,y:by,w:150,h:38,fn:function(){diffIdx=idx;}});})(i);
+  }
+  ctx.fillStyle='#e10600';btnPath(520,418,482,48,8);ctx.fill();
+  ctx.fillStyle='#fff';ctx.font='bold 20px sans-serif';ctx.textAlign='center';ctx.fillText('进入排位赛   ENTER',761,443);
+  BTNS.push({x:520,y:418,w:482,h:48,fn:startQual});
 
   ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 12px sans-serif';ctx.fillText('选择赛道  /  Q E',50,493);
   for(var ti=0;ti<TRACKS.length;ti++){
@@ -1463,11 +1546,12 @@ function drawOver() {
   var order = cars.slice().sort(function (a, b) {
     return (b.finished ? -b.finishT : -1e9) - (a.finished ? -a.finishT : -1e9);
   });
-  ctx.font = '18px sans-serif';
+  ctx.font = '16px sans-serif';
   for (var i = 0; i < order.length; i++) {
     ctx.fillStyle = order[i].team === 0 ? '#ffe14d' : '#aab6c4';
-    ctx.fillText('P' + (i + 1) + '  ' + TEAMS[order[i].team].name +
-      (order[i].finished ? '  ' + fmtT(order[i].finishT) : '  未完赛'), CX, 415 + i * 29);
+    var col=Math.floor(i/5), row=i%5;
+    ctx.fillText('P' + (i + 1) + '  ' + teamStyle(order[i]).name +
+      (order[i].finished ? '  ' + fmtT(order[i].finishT) : '  未完赛'), CX-235+col*470, 430 + row * 34);
   }
   ctx.fillStyle = '#9fb0c2'; ctx.font = '16px sans-serif';
   ctx.fillText('按 Enter 回主菜单', CX, 660);
@@ -1477,11 +1561,11 @@ function drawQualRes() {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffe14d'; ctx.font = 'bold 40px sans-serif';
   ctx.fillText('排位赛成绩 · 发车顺位', CX, 130);
-  ctx.font = '20px sans-serif';
+  ctx.font = '17px sans-serif';
   for (var i = 0; i < qualOrder.length; i++) {
-    var c = qualOrder[i];
+    var c = qualOrder[i], col=Math.floor(i/5), row=i%5;
     ctx.fillStyle = c.team === 0 ? '#ffe14d' : '#aab6c4';
-    ctx.fillText('P' + (i + 1) + '  ' + TEAMS[c.team].name + '  ' + (c.qBest ? fmtT(c.qBest) : '无成绩'), CX, 210 + i * 38);
+    ctx.fillText('P' + (i + 1) + '  ' + teamStyle(c).name + '  ' + (c.qBest ? fmtT(c.qBest) : '无成绩'), CX-235+col*470, 220 + row * 43);
   }
   ctx.fillStyle = '#D92B2B';
   btnPath(CX - 170, 570, 340, 62, 14); ctx.fill();
