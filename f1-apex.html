@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.17.0
-   现代 F1：五车队十车正赛 + 可选涂装 + V6 涡轮混动高转声浪
+   极速弯心 APEX RACER · v0.18.0
+   现代 F1：十车转播 HUD + 实时小地图 + 五灯起跑 + V6 高转声浪
+   v0.18.0：实时前五+榜外玩家名次塔、与前车时间差、10车小地图；
+          五灯逐个点亮后同时熄灭；倒计时怠速/轰油门修复；车辆物理不变
    v0.17.0：含玩家共10车、五队各2人；排位前法拉利/红牛/迈凯伦/梅奔/马丁
           五队可选（Z/X或鼠标），仅改变涂装与号码，性能参数完全不挂钩
    v0.16.1：发动机声浪重做——8500~15000rpm、8档转速回落、曲轴/点火谐波、
@@ -127,6 +129,8 @@ var TOTAL_LAPS = 5;
 
 // 赛道边界（镜头限制用）+ 主直道方向（压线判定/发车格用）
 var BD = { x0: 0, y0: 0, x1: 0, y1: 0 };
+var MAP_BD = { x0:0, y0:0, x1:0, y1:0 };
+var SEG_START = [], TRACK_LEN = 1;
 var SEG0X = 1, SEG0Y = 0, SEG0OX = 0, SEG0OY = 0;
 var RUNOFFS = [], CORNERS = [], SCENERY = [], ASPHALT_MARKS = [];
 var GRID_OFFS = [[-60,-28],[-115,28],[-170,-28],[-225,28],[-280,-28],[-335,28],[-390,-28],[-445,28],[-500,-28],[-555,28]];
@@ -157,6 +161,12 @@ function selectTrack(k) {
     BD.y0 = Math.min(BD.y0, TRACK[bi][1]); BD.y1 = Math.max(BD.y1, TRACK[bi][1]);
   }
   var MARGIN = 300;
+  MAP_BD={x0:BD.x0,y0:BD.y0,x1:BD.x1,y1:BD.y1};
+  SEG_START=[];TRACK_LEN=0;
+  for (bi=0;bi<SEGN;bi++) {
+    SEG_START[bi]=TRACK_LEN;
+    TRACK_LEN+=Math.hypot(TRACK[(bi+1)%SEGN][0]-TRACK[bi][0],TRACK[(bi+1)%SEGN][1]-TRACK[bi][1]);
+  }
   BD.x0 -= MARGIN; BD.y0 -= MARGIN; BD.x1 += MARGIN; BD.y1 += MARGIN;
   SEG0OX = TRACK[0][0]; SEG0OY = TRACK[0][1];
   var dx = TRACK[1][0] - SEG0OX, dy = TRACK[1][1] - SEG0OY;
@@ -395,7 +405,7 @@ function dmgGrip(c) {
   return 1 - Math.min(0.32, d.front * 0.0013 + d.rear * 0.0011 + d.tyres * 0.0006);
 }
 var state = 'menu';
-var raceT = 0, startLights = 0;
+var raceT = 0, startLights = 0, lightsOutT = 0;
 
 function startRace() {
   cars = [];
@@ -407,7 +417,7 @@ function startRace() {
     c.angle = Math.atan2(SEG0Y, SEG0X);
     cars.push(c);
   }
-  raceT = 0; startLights = 2.2; sparks = []; debris = [];
+  raceT = 0; startLights = 2.2; lightsOutT = 0; sparks = []; debris = [];
   state = 'race';
   engineStart();
 }
@@ -422,7 +432,7 @@ function startQual() {
   var c = mkCar(0, SEG0OX + SEG0X * (START_S - 150), SEG0OY + SEG0Y * (START_S - 150));
   c.angle = Math.atan2(SEG0Y, SEG0X);
   cars.push(c);
-  raceT = 0; qualEndT = 0; qualCD = 15; startLights = 0; sparks = []; debris = [];
+  raceT = 0; qualEndT = 0; qualCD = 15; startLights = 0; lightsOutT = 0; sparks = []; debris = [];
   state = 'qual';
   engineStart();
 }
@@ -453,7 +463,7 @@ function raceFromQual() {
     c.prevX = c.x; c.prevY = c.y;
     resetDamage(c);                              // 排位到正赛前完成检修，不带旧车损发车
   }
-  raceT = 0; startLights = 2.2; sparks = []; debris = [];
+  raceT = 0; startLights = 2.2; lightsOutT = 0; sparks = []; debris = [];
   state = 'race';
 }
 
@@ -1039,7 +1049,19 @@ function carCollide(dt) {
 }
 
 // ---------- 名次 ----------
-function progress(c) { return c.lap * SEGN + nearestSeg(c.x, c.y).i; }
+function progress(c) {
+  var p=nearestOnTrack(c.x,c.y), a=TRACK[p.i], b=TRACK[(p.i+1)%SEGN];
+  var d=SEG_START[p.i]+Math.hypot(b[0]-a[0],b[1]-a[1])*p.t;
+  // lap 在起点线才增加，因此里程也以起点线为0点；压线时不会凭空多出一圈
+  return c.lap*TRACK_LEN+(d-START_S+TRACK_LEN)%TRACK_LEN;
+}
+function raceOrder() { return cars.slice().sort(function(a,b){ return progress(b)-progress(a); }); }
+function gapToAhead(c, order) {
+  var idx=order.indexOf(c); if(idx<=0)return 'LEADER';
+  var metres=progress(order[idx-1])-progress(c);
+  if (metres>=TRACK_LEN) return '+'+Math.floor(metres/TRACK_LEN)+' LAP';
+  return '+'+(metres/Math.max(120,(c.speed+order[idx-1].speed)*0.5)).toFixed(1);
+}
 function positionOf(c) {
   var pos = 1;
   for (var i = 0; i < cars.length; i++) if (cars[i] !== c && progress(cars[i]) > progress(c)) pos++;
@@ -1055,7 +1077,12 @@ function update(dt) {
   if (state === 'qual') { updateQual(dt); return; }
   if (state !== 'race') return;
   raceT += dt;
-  if (startLights > 0) { startLights -= dt; return; }
+  if (startLights > 0) {
+    startLights -= dt; engineTick(player() ? player().speed : 0);
+    if (startLights <= 0) { lightsOutT=0.8; beep(980,0.16,0.055); }
+    return;
+  }
+  if (lightsOutT>0) lightsOutT-=dt;
 
   for (var i = 0; i < cars.length; i++) {
     var c = cars[i];
@@ -1078,7 +1105,7 @@ function update(dt) {
 var qualCD = 0;
 function updateQual(dt) {
   raceT += dt;
-  if (qualCD > 0) { qualCD -= dt; return; }                    // 15 秒倒计时，冻结
+  if (qualCD > 0) { qualCD -= dt; engineTick(player() ? player().speed : 0); return; } // 倒计时冻结，怠速/轰油门仍正常
   for (var i = 0; i < cars.length; i++) {
     var c = cars[i];
     if (c.qLaps >= 2) { c.speed *= (1 - dt * 1.5); continue; } // 跑完收工
@@ -1447,6 +1474,45 @@ function drawDamageHUD() {
   }
   ctx.textAlign='left';
 }
+function drawBroadcastHUD() {
+  var me=player(); if(!me)return;
+  // 赛道小地图：所有10车实时位置，玩家使用双层高亮点
+  var mx=W-188,my=105,mw=172,mh=142;
+  ctx.fillStyle='rgba(8,12,17,0.78)';btnPath(mx,my,mw,mh,8);ctx.fill();
+  ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillStyle='#8e9aa4';ctx.font='bold 9px sans-serif';ctx.fillText('TRACK MAP',mx+11,my+14);
+  ctx.textAlign='right';ctx.fillText(cars.length+' CARS',mx+mw-11,my+14);
+  var bw=MAP_BD.x1-MAP_BD.x0,bh=MAP_BD.y1-MAP_BD.y0;
+  var sc=Math.min((mw-28)/bw,(mh-40)/bh), ox=mx+(mw-bw*sc)/2-MAP_BD.x0*sc, oy=my+25+(mh-30-bh*sc)/2-MAP_BD.y0*sc;
+  function mapX(x){return x*sc+ox;} function mapY(y){return y*sc+oy;}
+  ctx.beginPath();ctx.moveTo(mapX(TRACK[0][0]),mapY(TRACK[0][1]));
+  for(var i=1;i<SEGN;i++)ctx.lineTo(mapX(TRACK[i][0]),mapY(TRACK[i][1]));ctx.closePath();
+  ctx.strokeStyle='rgba(235,238,235,0.42)';ctx.lineWidth=3;ctx.lineJoin='round';ctx.stroke();
+  ctx.fillStyle='#f2f3ee';ctx.beginPath();ctx.arc(mapX(SEG0OX+SEG0X*START_S),mapY(SEG0OY+SEG0Y*START_S),2.3,0,Math.PI*2);ctx.fill();
+  for(i=0;i<cars.length;i++){
+    var c=cars[i];if(c.team===0)continue;ctx.fillStyle=teamStyle(c).body;ctx.strokeStyle='rgba(255,255,255,0.5)';ctx.lineWidth=.7;
+    ctx.beginPath();ctx.arc(mapX(c.x),mapY(c.y),3,0,Math.PI*2);ctx.fill();ctx.stroke();
+  }
+  ctx.fillStyle='#ffe14d';ctx.strokeStyle='#ffffff';ctx.lineWidth=1.2;ctx.beginPath();ctx.arc(mapX(me.x),mapY(me.y),4.5,0,Math.PI*2);ctx.fill();ctx.stroke();
+  if(state!=='race')return;
+
+  // 转播式名次塔：前五+榜外玩家，差距为与前一辆车的估算时间差
+  var order=raceOrder(), rows=order.slice(0,5), mePos=order.indexOf(me);
+  if(mePos>=5)rows.push(me);
+  var x=16,y=67,w=188,h=31+rows.length*26;
+  ctx.fillStyle='rgba(8,12,17,0.82)';btnPath(x,y,w,h,7);ctx.fill();
+  ctx.fillStyle='#8e9aa4';ctx.font='bold 9px sans-serif';ctx.textAlign='left';ctx.fillText('LIVE TIMING',x+10,y+14);
+  ctx.textAlign='right';ctx.fillText('INTERVAL',x+w-9,y+14);
+  for(i=0;i<rows.length;i++){
+    c=rows[i];var ry=y+31+i*26, actualPos=order.indexOf(c)+1;
+    if(c.team===0){ctx.fillStyle='rgba(225,6,0,0.28)';ctx.fillRect(x+2,ry,w-4,25);}
+    ctx.fillStyle=teamStyle(c).body;ctx.fillRect(x+5,ry+4,4,17);
+    ctx.fillStyle=c.team===0?'#ffe14d':'#d5dce0';ctx.font='bold 12px sans-serif';ctx.textAlign='left';ctx.fillText('P'+actualPos,x+14,ry+13);
+    ctx.fillStyle='#77858f';ctx.font='10px sans-serif';ctx.fillText(String(driverNumber(c)),x+43,ry+13);
+    ctx.fillStyle='#c5cdd2';ctx.font='11px sans-serif';ctx.fillText(teamStyle(c).name,x+69,ry+13);
+    ctx.fillStyle=c.team===0?'#ffe14d':'#9eabb4';ctx.font='10px sans-serif';ctx.textAlign='right';ctx.fillText(gapToAhead(c,order),x+w-8,ry+13);
+  }
+  ctx.textAlign='left';
+}
 function drawQualCD() {
   if (state !== 'qual' || qualCD <= 0) return;
   ctx.textAlign = 'center';
@@ -1459,15 +1525,19 @@ function drawQualCD() {
   ctx.textAlign = 'left';
 }
 function drawLights() {
-  if (startLights <= 0) return;
-  var n = Math.ceil(startLights / 0.44);
-  ctx.textAlign = 'center';
-  for (var i = 0; i < 5; i++) {
-    ctx.fillStyle = i < n ? '#ff3b30' : 'rgba(255,255,255,0.15)';
-    ctx.beginPath(); ctx.arc(CX - 80 + i * 40, 300, 14, 0, 7); ctx.fill();
+  if (startLights>0) {
+    var elapsed=2.2-startLights, n=Math.min(5,Math.floor(elapsed/0.36)+1);
+    ctx.fillStyle='rgba(7,10,13,0.90)';btnPath(CX-132,248,264,92,12);ctx.fill();
+    for (var i=0;i<5;i++) {
+      ctx.fillStyle=i<n?'#ff3028':'#252a2e';ctx.beginPath();ctx.arc(CX-96+i*48,278,16,0,Math.PI*2);ctx.fill();
+      if(i<n){ctx.fillStyle='rgba(255,70,55,0.18)';ctx.beginPath();ctx.arc(CX-96+i*48,278,23,0,Math.PI*2);ctx.fill();}
+    }
+    ctx.fillStyle='#9ca8b1';ctx.font='bold 12px sans-serif';ctx.textAlign='center';ctx.fillText('FORMATION COMPLETE · WAIT FOR LIGHTS OUT',CX,322);
+  } else if (lightsOutT>0) {
+    ctx.globalAlpha=Math.min(1,lightsOutT*3);ctx.fillStyle='#75e08e';ctx.font='bold 34px sans-serif';ctx.textAlign='center';
+    ctx.fillText('LIGHTS OUT!',CX,300);ctx.globalAlpha=1;
   }
-  ctx.fillStyle = '#fff'; ctx.font = 'bold 20px sans-serif';
-  ctx.fillText('准备……', CX, 345);
+  ctx.textAlign='left';
 }
 function drawTrackPreview(x,y,w,h) {
   var raw=TRACKS[trackIdx].pts, x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;
@@ -1489,7 +1559,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 5 队 10 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.17.0',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.18.0',W-50,55);
 
   ctx.fillStyle='rgba(255,255,255,0.035)';btnPath(50,177,430,263,12);ctx.fill();
   drawTrackPreview(65,187,400,220);
@@ -1615,7 +1685,7 @@ function draw() {
   drawDebris();
   drawSparks();
   ctx.restore();
-  if (state === 'race' || state === 'qual') { drawHUD(); drawDamageHUD(); }
+  if (state === 'race' || state === 'qual') { drawHUD(); drawDamageHUD(); drawBroadcastHUD(); }
   if (state === 'race') drawLights();
   drawQualCD();
   if (state === 'over') drawOver();
