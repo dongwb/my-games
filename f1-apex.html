@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.18.4
-   现代 F1：十车转播 HUD + 实时小地图 + 五灯起跑 + V6 高转声浪
+   极速弯心 APEX RACER · v0.19.0
+   现代 F1：五站生涯赛季 + 十车转播 HUD + 实时小地图 + V6 高转声浪
+   v0.19.0：新增普通比赛/五站生涯；锁定车队车手难度，逐站排位与正赛，
+          25/18/15/12/10/8/5/3/2/1积分、十车赛季榜与年终排名
    v0.18.4：开局可选车队与两位车手之一（鼠标或C切换）；
           排位倒计时改为5秒，车手身份与性能参数继续分离
    v0.18.3：更新五队车手代码；实时榜完整显示P1~P10，
@@ -385,9 +387,10 @@ function driverIndex(c) {
 function driverNumber(c) { return teamStyle(c).nums[driverIndex(c)]; }
 function driverCode(c) { return teamStyle(c).codes[driverIndex(c)]; }
 function selectPlayerTeam(k) {
+  if(career)return;
   playerTeamIdx=((k%TEAMS.length)+TEAMS.length)%TEAMS.length;
 }
-function selectPlayerDriver(k) { playerDriverIdx=((k%2)+2)%2; }
+function selectPlayerDriver(k) { if(!career)playerDriverIdx=((k%2)+2)%2; }
 var cars = [];
 function resetDamage(c) {
   c.dmg = { front:0, rear:0, body:0, tyres:0 };
@@ -417,6 +420,64 @@ function dmgGrip(c) {
 }
 var state = 'menu';
 var raceT = 0, startLights = 0, lightsOutT = 0;
+var menuMode = 'quick', career = null;
+var RACE_POINTS = [25,18,15,12,10,8,5,3,2,1];
+
+function setMenuMode(mode) {
+  if(career)return;
+  menuMode=mode==='career'?'career':'quick';
+  if(menuMode==='career')selectTrack(0);
+}
+function startSelectedMode() {
+  if(menuMode==='career')startCareer();else startQual();
+}
+function startCareer() {
+  career={ round:0, team:playerTeamIdx, driver:playerDriverIdx, diff:diffIdx,
+    points:{}, places:{}, lastOrder:null, lastGain:null, scored:false };
+  for(var t=0;t<TEAMS.length;t++)for(var d=0;d<2;d++){
+    var code=TEAMS[t].codes[d];career.points[code]=0;career.places[code]=[0,0,0,0,0,0,0,0,0,0];
+  }
+  selectTrack(0);
+  startQual();
+}
+function nextCareerRound() {
+  if(!career||career.round>=TRACKS.length-1)return;
+  career.round++;career.scored=false;
+  selectTrack(career.round);
+  startQual();
+}
+function exitCareer() {
+  career=null;menuMode='quick';state='menu';engineStop();
+}
+function finalRaceOrder() {
+  return cars.slice().sort(function(a,b) {
+    if(a.finished&&b.finished)return a.finishT-b.finishT;
+    if(a.finished)return -1;if(b.finished)return 1;
+    return progress(b)-progress(a);
+  });
+}
+function awardCareerPoints() {
+  if(!career||career.scored)return;
+  var order=finalRaceOrder(),gain={};
+  for(var i=0;i<order.length;i++){
+    var code=driverCode(order[i]),pts=RACE_POINTS[i];
+    career.points[code]+=pts;career.places[code][i]++;gain[code]=pts;
+  }
+  career.lastOrder=order;career.lastGain=gain;career.scored=true;
+}
+function careerTable() {
+  if(!career)return [];
+  var table=[];
+  for(var t=0;t<TEAMS.length;t++)for(var d=0;d<2;d++){
+    var code=TEAMS[t].codes[d];table.push({code:code,livery:t,points:career.points[code],places:career.places[code]});
+  }
+  table.sort(function(a,b) {
+    if(a.points!==b.points)return b.points-a.points;
+    for(var p=0;p<10;p++)if(a.places[p]!==b.places[p])return b.places[p]-a.places[p];
+    return a.code<b.code?-1:1;
+  });
+  return table;
+}
 
 function startRace() {
   cars = [];
@@ -438,6 +499,10 @@ var qualEndT = 0, qualOrder = null;
 function player() { for (var i = 0; i < cars.length; i++) if (cars[i].team === 0) return cars[i]; return cars[0]; }
 function startQual() {
   // 排位只有你一个人上道：先 5 秒倒计时，然后 2 个飞驰圈
+  if(career){
+    playerTeamIdx=career.team;playerDriverIdx=career.driver;diffIdx=career.diff;
+    if(trackIdx!==career.round)selectTrack(career.round);
+  }
   cars = [];
   var nx = -SEG0Y, ny = SEG0X;
   var c = mkCar(0, SEG0OX + SEG0X * (START_S - 150), SEG0OY + SEG0Y * (START_S - 150));
@@ -496,18 +561,22 @@ addEventListener('keydown', function (e) {
   if (state === 'menu') {
     if (k === 'a' || k === 'arrowleft')  diffIdx = (diffIdx + 2) % 3;
     if (k === 'd' || k === 'arrowright') diffIdx = (diffIdx + 1) % 3;
-    if (k === 'q') selectTrack(trackIdx + 2);
-    if (k === 'e') selectTrack(trackIdx + 1);
+    if (k === 'q' && menuMode==='quick') selectTrack(trackIdx + 2);
+    if (k === 'e' && menuMode==='quick') selectTrack(trackIdx + 1);
     if (k === 'z') selectPlayerTeam(playerTeamIdx + TEAMS.length - 1);
     if (k === 'x') selectPlayerTeam(playerTeamIdx + 1);
     if (k === 'c') selectPlayerDriver(playerDriverIdx + 1);
-    if (k === 'enter') startQual();
+    if (k === 'enter') startSelectedMode();
   } else if (state === 'race') {
     if (k === 'v') camMode = 1 - camMode;            // 比赛中 V 切镜头
   } else if (state === 'qualres') {
     if (k === 'enter') raceFromQual();
   } else if (state === 'over') {
-    if (k === 'enter') state = 'menu';
+    if (k === 'enter') {
+      if(career&&career.round<TRACKS.length-1)nextCareerRound();
+      else if(career)exitCareer();
+      else state = 'menu';
+    }
   }
 });
 addEventListener('keyup', function (e) { KEYS[e.key.toLowerCase()] = false; });
@@ -1119,7 +1188,10 @@ function update(dt) {
   camFollow(player(), dt);
   engineTick(player() ? player().speed : 0);
 
-  if (player() && player().finished) { state = 'over'; engineStop(); beep(660, 0.2, 0.07); }
+  if (player() && player().finished) {
+    if(career)awardCareerPoints();
+    state = 'over'; engineStop(); beep(660, 0.2, 0.07);
+  }
 }
 
 var qualCD = 0;
@@ -1458,6 +1530,7 @@ function drawHUD() {
     ctx.fillText('最快 ' + (me.qBest ? fmtT(me.qBest) : '--:--'), 400, 26);
     ctx.fillStyle = rank === 1 ? '#ffe14d' : '#c8d3de';
     ctx.fillText('实时 P' + rank, 580, 26);
+    if(career){ctx.textAlign='right';ctx.fillStyle='#8e9aa4';ctx.fillText('生涯 R'+(career.round+1)+'/5 · '+driverCode(me),W-18,26);}
     ctx.textAlign = 'left';
     return;
   }
@@ -1499,7 +1572,7 @@ function drawBroadcastHUD() {
   // 赛道小地图：所有10车实时位置，玩家使用双层高亮点
   var mx=W-188,my=105,mw=172,mh=142;
   ctx.fillStyle='rgba(8,12,17,0.78)';btnPath(mx,my,mw,mh,8);ctx.fill();
-  ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillStyle='#8e9aa4';ctx.font='bold 9px sans-serif';ctx.fillText('TRACK MAP',mx+11,my+14);
+  ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillStyle='#8e9aa4';ctx.font='bold 9px sans-serif';ctx.fillText(career?'生涯 R'+(career.round+1)+'/5':'TRACK MAP',mx+11,my+14);
   ctx.textAlign='right';ctx.fillText(cars.length+' CARS',mx+mw-11,my+14);
   var bw=MAP_BD.x1-MAP_BD.x0,bh=MAP_BD.y1-MAP_BD.y0;
   var sc=Math.min((mw-28)/bw,(mh-40)/bh), ox=mx+(mw-bw*sc)/2-MAP_BD.x0*sc, oy=my+25+(mh-30-bh*sc)/2-MAP_BD.y0*sc;
@@ -1577,7 +1650,15 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 5 队 10 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.18.4',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.19.0',W-50,55);
+  var modeNames=['普通比赛','生涯模式'];
+  for(var mi=0;mi<2;mi++){
+    var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
+    ctx.fillStyle=active?'rgba(225,6,0,0.28)':'rgba(255,255,255,0.055)';btnPath(mx,my,234,44,7);ctx.fill();
+    if(active){ctx.strokeStyle='#e10600';ctx.lineWidth=1.5;ctx.stroke();}
+    ctx.fillStyle=active?'#ffffff':'#8f9ca6';ctx.font='bold 18px sans-serif';ctx.textAlign='center';ctx.fillText(modeNames[mi],mx+117,my+23);
+    (function(mode){BTNS.push({x:mx,y:my,w:234,h:44,fn:function(){setMenuMode(mode);}});})(mi===0?'quick':'career');
+  }
 
   ctx.fillStyle='rgba(255,255,255,0.035)';btnPath(50,177,430,263,12);ctx.fill();
   drawTrackPreview(65,187,400,220);
@@ -1585,8 +1666,8 @@ function drawMenu() {
 
   ctx.fillStyle='#f2f3ef';ctx.font='bold 30px sans-serif';ctx.fillText(TRACKS[trackIdx].name,520,188);
   ctx.fillStyle='#e10600';ctx.font='bold 15px sans-serif';ctx.fillText(TRACKS[trackIdx].en,520,218);
-  ctx.fillStyle='#9ca8b1';ctx.font='14px sans-serif';ctx.fillText(TRACKS[trackIdx].tag+'赛道 · 排位 2 圈 · 正赛 '+TOTAL_LAPS+' 圈',520,244);
-  ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText('你的车队 / Z X · 只换涂装，性能完全一致',520,267);
+  ctx.fillStyle='#9ca8b1';ctx.font='14px sans-serif';ctx.fillText(menuMode==='career'?'五站赛季 · 首站眼镜蛇 · 选好后赛季内锁定':TRACKS[trackIdx].tag+'赛道 · 排位 2 圈 · 正赛 '+TOTAL_LAPS+' 圈',520,244);
+  ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText(menuMode==='career'?'你的车队 / Z X · 赛季开始后锁定':'你的车队 / Z X · 只换涂装，性能完全一致',520,267);
   for(var pi=0;pi<TEAMS.length;pi++){
     var px=520+pi*98,py=278,PT=TEAMS[pi];
     ctx.fillStyle=PT.body;btnPath(px,py,90,38,6);ctx.fill();
@@ -1596,7 +1677,7 @@ function drawMenu() {
     (function(idx){BTNS.push({x:px,y:py,w:90,h:38,fn:function(){selectPlayerTeam(idx);}});})(pi);
   }
   PT=TEAMS[playerTeamIdx];
-  ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText('你的车手 / C 切换 · 只换身份与号码',520,333);
+  ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText(menuMode==='career'?'你的车手 / C 切换 · 赛季内锁定身份':'你的车手 / C 切换 · 只换身份与号码',520,333);
   for(var di=0;di<2;di++){
     var dx=520+di*248,dy=343,selected=di===playerDriverIdx;
     ctx.fillStyle=selected?'rgba(225,6,0,0.24)':'rgba(255,255,255,0.06)';btnPath(dx,dy,234,34,6);ctx.fill();
@@ -1605,7 +1686,7 @@ function drawMenu() {
     ctx.fillText(PT.codes[di]+'  ·  '+PT.nums[di],dx+117,dy+18);
     (function(idx){BTNS.push({x:dx,y:dy,w:234,h:34,fn:function(){selectPlayerDriver(idx);}});})(di);
   }
-  ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText('AI 难度 / A D',520,394);
+  ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText(menuMode==='career'?'AI 难度 / A D · 赛季内锁定':'AI 难度 / A D',520,394);
   for(var i=0;i<3;i++){
     var bx=520+i*166,by=403;
     ctx.fillStyle=i===diffIdx?'rgba(225,6,0,0.18)':'rgba(255,255,255,0.06)';btnPath(bx,by,150,30,7);ctx.fill();
@@ -1614,22 +1695,58 @@ function drawMenu() {
     (function(idx){BTNS.push({x:bx,y:by,w:150,h:30,fn:function(){diffIdx=idx;}});})(i);
   }
   ctx.fillStyle='#e10600';btnPath(520,444,482,38,8);ctx.fill();
-  ctx.fillStyle='#fff';ctx.font='bold 18px sans-serif';ctx.textAlign='center';ctx.fillText('进入排位赛   ENTER',761,464);
-  BTNS.push({x:520,y:444,w:482,h:38,fn:startQual});
+  ctx.fillStyle='#fff';ctx.font='bold 18px sans-serif';ctx.textAlign='center';ctx.fillText(menuMode==='career'?'开启五站生涯   ENTER':'进入排位赛   ENTER',761,464);
+  BTNS.push({x:520,y:444,w:482,h:38,fn:startSelectedMode});
 
-  ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 12px sans-serif';ctx.fillText('选择赛道  /  Q E',50,493);
+  ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 12px sans-serif';ctx.fillText(menuMode==='career'?'赛季赛程 / 五站按顺序进行':'选择赛道  /  Q E',50,493);
   for(var ti=0;ti<TRACKS.length;ti++){
     var tx=50+ti*202,ty=510;
     ctx.fillStyle=ti===trackIdx?'rgba(225,6,0,0.17)':'rgba(255,255,255,0.05)';btnPath(tx,ty,186,55,7);ctx.fill();
     if(ti===trackIdx){ctx.strokeStyle='#e10600';ctx.lineWidth=1.5;ctx.stroke();}
-    ctx.fillStyle=ti===trackIdx?'#fff':'#99a5ae';ctx.font='bold 17px sans-serif';ctx.textAlign='center';ctx.fillText(TRACKS[ti].name,tx+93,ty+28);
-    (function(idx){BTNS.push({x:tx,y:ty,w:186,h:55,fn:function(){selectTrack(idx);}});})(ti);
+    ctx.fillStyle=ti===trackIdx?'#fff':'#99a5ae';ctx.font='bold 17px sans-serif';ctx.textAlign='center';ctx.fillText((menuMode==='career'?(ti+1)+' · ':'')+TRACKS[ti].name,tx+93,ty+28);
+    (function(idx){BTNS.push({x:tx,y:ty,w:186,h:55,fn:function(){if(menuMode==='quick')selectTrack(idx);}});})(ti);
   }
   ctx.textAlign='left';ctx.fillStyle='#a2adb5';ctx.font='14px sans-serif';ctx.fillText('↑/W 油门    ↓/S 刹车    ← →/A D 转向    V 切换镜头',50,615);
   ctx.fillStyle='#64717b';ctx.font='13px sans-serif';ctx.fillText('白线是赛道边界 · 砂石区会显著减速 · 重撞造成真实车损 · 排位与正赛之间自动检修',50,648);
   ctx.fillStyle='#3f4b54';ctx.font='12px sans-serif';ctx.fillText('DESIGNED FOR PRECISION, NOT DECORATION.',50,699);
 }
+function drawCareerOver() {
+  var isFinal=career.round===TRACKS.length-1;
+  var meCode=driverCode(player()),roundOrder=career.lastOrder||finalRaceOrder(),table=careerTable();
+  var roundPos=0,yearPos=0;
+  for(var i=0;i<10;i++){if(driverCode(roundOrder[i])===meCode)roundPos=i+1;if(table[i].code===meCode)yearPos=i+1;}
+  ctx.fillStyle='rgba(7,11,16,0.96)';ctx.fillRect(0,0,W,H);ctx.textBaseline='middle';
+  ctx.textAlign='left';ctx.fillStyle='#e10600';ctx.fillRect(50,38,42,4);
+  ctx.fillStyle='#8e9aa4';ctx.font='bold 12px sans-serif';ctx.fillText('APEX CAREER  /  五站世界锦标赛',50,62);
+  ctx.fillStyle=isFinal&&yearPos===1?'#ffe14d':'#f3f5f2';ctx.font='bold 34px sans-serif';
+  ctx.fillText(isFinal?(yearPos===1?'年度总冠军！':'赛季结束 · 年终 P'+yearPos):'第 '+(career.round+1)+' 站 · '+TRACKS[trackIdx].name,50,108);
+  ctx.fillStyle='#c5cfd5';ctx.font='17px sans-serif';
+  ctx.fillText('本场 P'+roundPos+'  ·  +'+career.lastGain[meCode]+' 分     赛季总积分 '+career.points[meCode],52,150);
+  ctx.textAlign='right';ctx.fillStyle='#75838e';ctx.font='13px sans-serif';ctx.fillText(TEAMS[playerTeamIdx].name+'  '+meCode+'  ·  '+DIFFAI[diffIdx].label,W-50,150);
+  var cols=[{x:50,title:'本站成绩 / 积分'},{x:570,title:isFinal?'年终积分榜 / 总分':'赛季积分榜 / 总分'}];
+  for(var col=0;col<2;col++){
+    var x=cols[col].x;ctx.fillStyle='rgba(255,255,255,0.035)';btnPath(x,184,480,382,8);ctx.fill();
+    ctx.textAlign='left';ctx.fillStyle='#8e9aa4';ctx.font='bold 11px sans-serif';ctx.fillText(cols[col].title,x+18,205);
+    for(i=0;i<10;i++){
+      var ry=225+i*32,code,pts,livery;
+      if(col===0){var rc=roundOrder[i];code=driverCode(rc);pts='+'+career.lastGain[code];livery=rc.livery;}
+      else{var row=table[i];code=row.code;pts=String(row.points);livery=row.livery;}
+      if(code===meCode){ctx.fillStyle='rgba(225,6,0,0.20)';ctx.fillRect(x+8,ry-13,464,28);}
+      ctx.fillStyle=TEAMS[livery].body;ctx.fillRect(x+16,ry-8,4,17);
+      ctx.fillStyle=code===meCode?'#ffe14d':'#d4dcdf';ctx.font='bold 13px sans-serif';ctx.fillText('P'+(i+1),x+32,ry);
+      ctx.fillStyle=code===meCode?'#ffe14d':'#f1f3ef';ctx.font='bold 14px sans-serif';ctx.fillText(code,x+83,ry);
+      ctx.textAlign='right';ctx.fillStyle=code===meCode?'#ffe14d':'#99a7b0';ctx.fillText(pts,x+454,ry);ctx.textAlign='left';
+    }
+  }
+  var label=isFinal?'完成赛季 · 回大厅':'前往第 '+(career.round+2)+' 站 · '+TRACKS[career.round+1].name;
+  ctx.fillStyle='#d92b2b';btnPath(CX-210,600,420,52,8);ctx.fill();
+  ctx.textAlign='center';ctx.fillStyle='#ffffff';ctx.font='bold 20px sans-serif';ctx.fillText(label+'  ENTER',CX,627);
+  BTNS.push({x:CX-210,y:600,w:420,h:52,fn:isFinal?exitCareer:nextCareerRound});
+  ctx.fillStyle='#66747e';ctx.font='12px sans-serif';ctx.fillText('同分依次比较冠军、第二名、第三名等名次 · 赛季内锁定车队、车手与难度',CX,683);
+  ctx.textAlign='left';
+}
 function drawOver() {
+  if(career){drawCareerOver();return;}
   var me = player();
   ctx.fillStyle = 'rgba(10,14,20,0.82)'; ctx.fillRect(0, 0, W, H);
   ctx.textAlign = 'center';
@@ -1641,9 +1758,7 @@ function drawOver() {
   ctx.fillText('总时间 ' + fmtT(me.finishT), CX, 340);
   ctx.fillStyle = '#8fd0a8'; ctx.font = '20px sans-serif';
   ctx.fillText('最快单圈 ' + fmtT(me.bestLap), CX, 385);
-  var order = cars.slice().sort(function (a, b) {
-    return (b.finished ? -b.finishT : -1e9) - (a.finished ? -a.finishT : -1e9);
-  });
+  var order = finalRaceOrder();
   ctx.font = '16px sans-serif';
   for (var i = 0; i < order.length; i++) {
     ctx.fillStyle = order[i].team === 0 ? '#ffe14d' : '#aab6c4';
