@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.20.0
-   现代 F1：四档 AI 难度 + 五站生涯赛季 + 十车转播 HUD + V6 高转声浪
+   极速弯心 APEX RACER · v0.20.1
+   现代 F1：动态尾流 + 四档 AI 难度 + 五站生涯赛季 + 十车转播 HUD
+   v0.20.1：修复尾流被固定363上限截断；玩家与AI统一按当前基础极速动态乘算，
+          满尾流精确×1.1，车损与不同AI难度下的基础速度也会参与计算
    v0.20.0：新增新手/简单/中等/困难四档；新手=旧简单、简单=旧中等，
           中等=旧困难削弱且平均尾速仅略高于玩家，困难参数完全不变
    v0.19.0：新增普通比赛/五站生涯；锁定车队车手难度，逐站排位与正赛，
@@ -607,6 +609,9 @@ function kL() { return KEYS['arrowleft'] || KEYS['a']; }
 function kR() { return KEYS['arrowright'] || KEYS['d']; }
 function kU() { return KEYS['arrowup'] || KEYS['w']; }
 function kD() { return KEYS['arrowdown'] || KEYS['s']; }
+function slipTopSpeed(base, c) {          // 动态尾流：当前基础极速 ×（1 + 最多10%），不设固定尾速上限
+  return base * (1 + 0.1 * (c.slipStr || 0));
+}
 
 // ---------- 物理（向量模型：纵向油门 + 横向抓地甩尾） ----------
 function stepCar(c, dt, isPlayer) {
@@ -624,7 +629,7 @@ function stepCar(c, dt, isPlayer) {
     if (kD()) c.speed -= 430 * dt;                   // F1 刹车很猛
   }
   c.speed -= c.speed * 0.22 * dt;
-  var cap = (330 + 33 * (c.slipStr || 0)) * dmgTopSpeed(c);
+  var cap = slipTopSpeed(330 * dmgTopSpeed(c), c);
   if (c.speed > cap) c.speed -= (c.speed - cap) * 2.5 * dt + 30 * dt;
   if (c.speed < 0) c.speed = 0;
 
@@ -929,8 +934,8 @@ function aiDrive(c, dt) {
   var misalign = Math.abs(diff);
   // 车头没对准且前方真有弯才减速（直道上被人挤一下不会乱刹车）
   if (misalign > 0.65 && apexTurn > 0.4) want2 = Math.min(want2, 150 + (1.2 - Math.min(misalign, 1.2)) * 70);   // 弯中速度压回你能追的区间
-  // 尾流对所有车生效：吸到前车尾流目标速度 ×1.1（AI 也会吃 tow 抽头超车，包括吃你的）
-  if (c.slipStr > 0 && want2 >= straightV) want2 = Math.min(want2 * (1 + 0.1 * c.slipStr), 363);
+  // 尾流按当前基础目标速度动态乘算；不再被固定363上限截断
+  if (c.slipStr > 0 && want2 >= straightV) want2 = slipTopSpeed(want2, c);
   // 跟车规则：横向没拉干净（|side|<40）就控制接近速度——先横移再贴近；
   // 完全拉到侧面才放开限速——让它超
   if (ahead && Math.abs(ahead.side) < 40) {
@@ -1653,7 +1658,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 5 队 10 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.20.0',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.20.1',W-50,55);
   var modeNames=['普通比赛','生涯模式'];
   for(var mi=0;mi<2;mi++){
     var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
