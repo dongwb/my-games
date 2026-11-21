@@ -19,8 +19,9 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.20.1
-   现代 F1：动态尾流 + 四档 AI 难度 + 五站生涯赛季 + 十车转播 HUD
+   极速弯心 APEX RACER · v0.20.2
+   现代 F1：×1.25动态尾流 + 四档 AI 难度 + 五站生涯赛季 + 十车转播 HUD
+   v0.20.2：满尾流从×1.1提高到×1.25，部分尾流继续按强度渐变，仍无固定上限
    v0.20.1：修复尾流被固定363上限截断；玩家与AI统一按当前基础极速动态乘算，
           满尾流精确×1.1，车损与不同AI难度下的基础速度也会参与计算
    v0.20.0：新增新手/简单/中等/困难四档；新手=旧简单、简单=旧中等，
@@ -609,8 +610,8 @@ function kL() { return KEYS['arrowleft'] || KEYS['a']; }
 function kR() { return KEYS['arrowright'] || KEYS['d']; }
 function kU() { return KEYS['arrowup'] || KEYS['w']; }
 function kD() { return KEYS['arrowdown'] || KEYS['s']; }
-function slipTopSpeed(base, c) {          // 动态尾流：当前基础极速 ×（1 + 最多10%），不设固定尾速上限
-  return base * (1 + 0.1 * (c.slipStr || 0));
+function slipTopSpeed(base, c) {          // 动态尾流：当前基础极速 ×（1 + 最多25%），不设固定尾速上限
+  return base * (1 + 0.25 * (c.slipStr || 0));
 }
 
 // ---------- 物理（向量模型：纵向油门 + 横向抓地甩尾） ----------
@@ -1547,7 +1548,7 @@ function drawHUD() {
   ctx.fillText('车速 ' + Math.round(me.speed) + ' km/h', 170, 26);
   if (me.slip) {                                   // 尾流提示
     ctx.fillStyle = '#6ee7ff';
-    ctx.fillText('⚡尾流 ×1.1', 330, 26);
+    ctx.fillText('⚡尾流 ×1.25', 330, 26);
   }
   ctx.fillText('名次 P' + positionOf(me), 480, 26);
   ctx.textAlign = 'right';
@@ -1658,7 +1659,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 5 队 10 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.20.1',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.20.2',W-50,55);
   var modeNames=['普通比赛','生涯模式'];
   for(var mi=0;mi<2;mi++){
     var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
