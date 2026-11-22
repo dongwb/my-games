@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.22.0
+   极速弯心 APEX RACER · v0.22.1
    现代 F1：七队十四车 + 有限避让 AI + 五档难度 + ×1.25动态尾流 + 五站生涯
+   v0.22.1：排位强度调整为梅奔＞法拉利＞红牛≈迈凯伦＞小红牛＞阿尔派＞马丁；
+          仅改变AI圈速倾向与随机浮动，不固定名次，玩家成绩与积分规则不变
    v0.22.0：新增阿尔派GAS/COL与小红牛LIN/LAW，按官方2026赛车图更新蓝粉/白蓝涂装；
           14格发车、完整P1~P14榜单与生涯积分，P11~P14不得分
    v0.21.0：新增大师难度，原四档不变；玩家贴身插入时AI平滑小幅避让，
@@ -531,17 +533,17 @@ function startQual() {
 }
 function finishQual() {
   // AI 成绩围绕玩家真实最快圈浮动：车队只有速度倾向，没有固定名次。
-  // 梅奔通常最快，法拉利/迈凯伦随后，红牛/小红牛/阿尔派/马丁偏后；相邻车队成绩可以交叠。
+  // 强度倾向：梅奔＞法拉利＞红牛≈迈凯伦＞小红牛＞阿尔派＞马丁；所有车队成绩均可交叠。
   var me = player();
   var base = me.qBest || 30;
   var qualPace = [
     { bias:-0.15, spread:0.42 },  // 法拉利
-    { bias: 0.45, spread:0.40 },  // 红牛
+    { bias: 0.15, spread:0.42 },  // 红牛：与迈凯伦同为第三档，保留独立随机浮动
     { bias: 0.15, spread:0.42 },  // 迈凯伦
     { bias:-0.45, spread:0.60 },  // 梅奔：通常最快，但并非锁死杆位
     { bias: 0.75, spread:0.35 },  // 马丁
-    { bias: 0.62, spread:0.42 },  // 阿尔派
-    { bias: 0.34, spread:0.45 }   // 小红牛
+    { bias: 0.58, spread:0.42 },  // 阿尔派
+    { bias: 0.38, spread:0.42 }   // 小红牛：略弱于红牛/迈凯伦，强于阿尔派
   ];
   for (var i = 1; i < FIELD_SIZE; i++) {
     var c = mkCar(i, 0, 0), pace=qualPace[c.livery];
@@ -1706,7 +1708,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 7 队 14 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.22.0',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.22.1',W-50,55);
   var modeNames=['普通比赛','生涯模式'];
   for(var mi=0;mi<2;mi++){
     var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
