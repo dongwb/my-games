@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.20.2
-   现代 F1：×1.25动态尾流 + 四档 AI 难度 + 五站生涯赛季 + 十车转播 HUD
+   极速弯心 APEX RACER · v0.21.0
+   现代 F1：有限避让 AI + 五档难度 + ×1.25动态尾流 + 五站生涯赛季
+   v0.21.0：新增大师难度，原四档不变；玩家贴身插入时AI平滑小幅避让，
+          横向移动受赛道边界限制，极近仅轻微松油，不急刹或冲出赛道
    v0.20.2：满尾流从×1.1提高到×1.25，部分尾流继续按强度渐变，仍无固定上限
    v0.20.1：修复尾流被固定363上限截断；玩家与AI统一按当前基础极速动态乘算，
           满尾流精确×1.1，车损与不同AI难度下的基础速度也会参与计算
@@ -365,7 +367,8 @@ var DIFFAI = [
   { label:'新手', skill: -0.08, acc: 0.85, straight: -22 }, // 原简单
   { label:'简单', skill: 0,     acc: 1.05, straight: -15 }, // 原中等
   { label:'中等', skill: 0.08,  acc: 1.12, straight: -8 },  // 原困难削弱，平均尾速仅略高于玩家
-  { label:'困难', skill: 0.16,  acc: 1.2,  straight: -5 }   // 原困难，完全不变
+  { label:'困难', skill: 0.16,  acc: 1.2,  straight: -5 },  // 原困难，完全不变
+  { label:'大师', skill: 0.20,  acc: 1.26, straight: -3 }   // 更高一级，适度提升而非暴涨
 ];
 var diffIdx = 1;
 
@@ -408,7 +411,8 @@ function mkCar(i, gx, gy) {
     team: i, livery: liveryForSlot(i), x: gx, y: gy, angle: 0, speed: 0, latS: 0,
     lap: 0, lastSeg: SEGN - 2, lapT: 0, bestLap: 0,
     aiSkill: 0.97 + i * 0.035, finished: false, finishT: 0,
-    offT: 0, rejoinX: 0, rejoinY: 0, prevX: gx, prevY: gy, passSide: 0, passOffset: 0, relT: 0, qLaps: 0, qBest: 0
+    offT: 0, rejoinX: 0, rejoinY: 0, prevX: gx, prevY: gy, passSide: 0, passOffset: 0,
+    avoidOffset: 0, avoidLift: 0, relT: 0, qLaps: 0, qBest: 0
   };
   resetDamage(c);
   return c;
@@ -550,6 +554,7 @@ function raceFromQual() {
     c.angle = Math.atan2(SEG0Y, SEG0X);
     c.speed = 0; c.latS = 0; c.lap = 0; c.lapT = 0; c.bestLap = 0;
     c.finished = false; c.finishT = 0; c.offT = 0; c.passSide = 0; c.passOffset = 0;
+    c.avoidOffset = 0; c.avoidLift = 0;
     c.prevX = c.x; c.prevY = c.y;
     resetDamage(c);                              // 排位到正赛前完成检修，不带旧车损发车
   }
@@ -828,6 +833,37 @@ function aheadPt(pos, dist) {   // 沿中线从 pos 往前走 dist 的点
   }
   return TRACK[0];
 }
+// 玩家贴身插入时，AI只让出少量横向空间；避让被钳在赛道内，离开后平滑回到赛车线
+function playerDiveAvoidance(c, tp, pos, dt) {
+  var me = null;
+  for (var i = 0; i < cars.length; i++) if (cars[i].team === 0) { me = cars[i]; break; }
+  var a = TRACK[pos.i], b = TRACK[(pos.i+1) % SEGN];
+  var vx = b[0]-a[0], vy = b[1]-a[1], len = Math.sqrt(vx*vx+vy*vy) || 1;
+  var tx = vx/len, ty = vy/len, nx = -ty, ny = tx;
+  var cx = a[0]+vx*pos.t, cy = a[1]+vy*pos.t;
+  var trackSide = (c.x-cx)*nx+(c.y-cy)*ny;
+  var target = 0;
+  c.avoidLift = 0;
+  if (me) {
+    var dx = me.x-c.x, dy = me.y-c.y;
+    var fwd = dx*tx+dy*ty, side = dx*nx+dy*ny, sideAbs = Math.abs(side);
+    // 只处理斜前/斜后及并排插入；正后方跟车仍由原有跟车逻辑负责。
+    // 已经让车后，横向符号经过零点也保持原方向，避免贴身瞬间突然收回。
+    var engaged = sideAbs > 8 || Math.abs(c.avoidOffset) > 0.5;
+    if (fwd > -55 && fwd < 65 && sideAbs < 58 && engaged) {
+      var closeness = 1-sideAbs/58;
+      var away = sideAbs > 8 ? (side > 0 ? -1 : 1) : (c.avoidOffset > 0 ? 1 : -1);
+      target = away * (10+16*closeness);
+      var safeSide = ROAD_HALF-34;             // 给半车宽与路肩留余量，绝不为躲车冲出赛道
+      var clamped = Math.max(-safeSide,Math.min(safeSide,trackSide+target));
+      target = clamped-trackSide;
+      if (sideAbs < 32) c.avoidLift = 0.06;    // 真正贴身仅松一点油，不急刹、不突然失控
+    }
+  }
+  var step = 90*dt;                            // 平滑让车，禁止目标点瞬间横跳
+  c.avoidOffset += Math.max(-step,Math.min(step,target-c.avoidOffset));
+  tp[0] += nx*c.avoidOffset; tp[1] += ny*c.avoidOffset;
+}
 function aiDrive(c, dt) {
   var D = DIFFAI[diffIdx];
   var pos = nearestOnTrack(c.x, c.y);
@@ -887,7 +923,7 @@ function aiDrive(c, dt) {
   // 轻横向斥力：太近时目标点轻轻推开（防贴身漂移擦碰，不影响大走线）
   for (var oi = 0; oi < cars.length; oi++) {
     var o = cars[oi];
-    if (o === c) continue;
+    if (o === c || o.team === 0) continue;      // 玩家插入使用下方有赛道边界的有限避让
     var rdx = c.x - o.x, rdy = c.y - o.y;
     var rdd = Math.sqrt(rdx*rdx + rdy*rdy);
     if (rdd < 62 && rdd > 0.01) {
@@ -895,6 +931,7 @@ function aiDrive(c, dt) {
       tp[0] += rdx/rdd * push * 30; tp[1] += rdy/rdd * push * 30;
     }
   }
+  playerDiveAvoidance(c,tp,pos,dt);
 
 
   var want = Math.atan2(tp[1] - c.y, tp[0] - c.x);
@@ -949,12 +986,13 @@ function aiDrive(c, dt) {
   if (ahead && c.passSide !== 0 && apexTurn > 0.2 && ahead.d < 90 && Math.abs(ahead.side) >= 18) {
     want2 = Math.min(want2, ahead.car.speed * 0.97);
   }
+  if (c.avoidLift) want2 *= 1-c.avoidLift;
   c.braking = c.speed > want2 + 8;
   if (c.speed < want2) c.speed += 160 * D.acc * dmgAccel(c) * (1 + 0.25 * (c.slipStr || 0)) * dt;
   else c.speed -= brakePow * dt;
 }
 
-// ---------- 尾流：贴在前车正后方的尾流区（长2车位×宽1车位）里，极速 ×1.1 ----------
+// ---------- 尾流：贴在前车正后方的尾流区（长2车位×宽1车位）里，满尾流极速 ×1.25 ----------
 function slipCheck(me) {   // 返回 {car, str}：尾流按距离/对正程度渐变，贴死最强、边缘衰减
   var best = null, bestStr = 0;
   for (var i = 0; i < cars.length; i++) {
@@ -1659,7 +1697,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 5 队 10 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.20.2',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.21.0',W-50,55);
   var modeNames=['普通比赛','生涯模式'];
   for(var mi=0;mi<2;mi++){
     var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
@@ -1697,11 +1735,11 @@ function drawMenu() {
   }
   ctx.textAlign='left';ctx.fillStyle='#8d99a4';ctx.font='bold 11px sans-serif';ctx.fillText(menuMode==='career'?'AI 难度 / A D · 赛季内锁定':'AI 难度 / A D',520,394);
   for(var i=0;i<DIFFAI.length;i++){
-    var bx=520+i*123,by=403;
-    ctx.fillStyle=i===diffIdx?'rgba(225,6,0,0.18)':'rgba(255,255,255,0.06)';btnPath(bx,by,113,30,7);ctx.fill();
+    var bx=520+i*98,by=403;
+    ctx.fillStyle=i===diffIdx?'rgba(225,6,0,0.18)':'rgba(255,255,255,0.06)';btnPath(bx,by,90,30,7);ctx.fill();
     if(i===diffIdx){ctx.strokeStyle='#e10600';ctx.lineWidth=1.5;ctx.stroke();}
-    ctx.fillStyle=i===diffIdx?'#ffffff':'#9aa6af';ctx.font='bold 14px sans-serif';ctx.textAlign='center';ctx.fillText(DIFFAI[i].label,bx+56.5,by+16);
-    (function(idx){BTNS.push({x:bx,y:by,w:113,h:30,fn:function(){diffIdx=idx;}});})(i);
+    ctx.fillStyle=i===diffIdx?'#ffffff':'#9aa6af';ctx.font='bold 14px sans-serif';ctx.textAlign='center';ctx.fillText(DIFFAI[i].label,bx+45,by+16);
+    (function(idx){BTNS.push({x:bx,y:by,w:90,h:30,fn:function(){diffIdx=idx;}});})(i);
   }
   ctx.fillStyle='#e10600';btnPath(520,444,482,38,8);ctx.fill();
   ctx.fillStyle='#fff';ctx.font='bold 18px sans-serif';ctx.textAlign='center';ctx.fillText(menuMode==='career'?'开启五站生涯   ENTER':'进入排位赛   ENTER',761,464);
