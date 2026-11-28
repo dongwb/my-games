@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.23.1
-   现代 F1：七队十四车 + 预测制动 AI + 五档难度 + ×1.25动态尾流 + 五站生涯
+   极速弯心 APEX RACER · v0.23.2
+   现代 F1：七队十四车 + 渐进制动 AI + 五档难度 + ×1.25动态尾流 + 五站生涯
+   v0.23.2：取消入弯突然满刹，约0.25秒渐进建压、接近目标自动收轻，峰值封顶430；
+          起步并线提前识别车流，保留原刹车预判、首弯安全与五档强度顺序
    v0.23.1：修复中等弱于简单的档位倒挂；中等直道实测326/338/350，加速169.6，
           介于当前简单与v0.22.1中等之间，起步安全和有限避让保持不变
    v0.23.0：中等AI直道实测302/314/326，玩家330，加速与玩家一致；
@@ -417,7 +419,7 @@ var cars = [];
 function resetDamage(c) {
   c.dmg = { front:0, rear:0, body:0, tyres:0 };
   c.hitFlash = 0; c.damageNotice = ''; c.damageNoticeT = 0;
-  c.steerVis = 0; c.braking = false;
+  c.steerVis = 0; c.braking = false; c.brakeBlend = 0;
 }
 function mkCar(i, gx, gy) {
   var c = {
@@ -974,7 +976,9 @@ function aiDrive(c, dt) {
   // 目标速度：按前方每个弯的真实半径算允许速度（v = √(横向加速度 × 半径)），
   // 再折算刹车曲线（到弯前正好减到允许速度）——同一个弯每次过都一个速度
   var straightV = (330 + c.team * 2 + D.straight) * dmgTopSpeed(c);
+  // 保留已验证的提前刹车距离；执行端封顶到玩家430，避免突然超过玩家的重刹
   var brakePow = 460 * (1 + D.skill * 0.8);
+  var maxBrake = Math.min(430,brakePow);
   var brakeDist = c.speed * c.speed / (2 * brakePow) + 260;
   var want2 = straightV;
   var i = pos.i, acc = 0;
@@ -996,7 +1000,7 @@ function aiDrive(c, dt) {
     }
   }
   want2 *= (1 + D.skill * 0.5);
-  // 中等的弯道技巧不能再次抬高直道标定；最终实际目标严格保持平均314、最高326
+  // 中等的弯道技巧不能再次抬高直道标定；最终实际目标保持平均338、最高350
   if (D === DIFFAI[2] && want2 > straightV) want2 = straightV;
   if (pos.d > ROAD_HALF - 8) want2 = Math.min(want2, 150);   // 真到路沿才收油（赛车线不再被误伤）
   // 车头没对准就减速：转向误差大时硬冲只会切穿内场（治 119° 紧弯切草地）
@@ -1005,16 +1009,18 @@ function aiDrive(c, dt) {
   if (misalign > 0.65 && apexTurn > 0.4) want2 = Math.min(want2, 150 + (1.2 - Math.min(misalign, 1.2)) * 70);   // 弯中速度压回你能追的区间
   // 尾流按当前基础目标速度动态乘算；不再被固定363上限截断
   if (c.slipStr > 0 && want2 >= straightV) want2 = slipTopSpeed(want2, c);
-  // 跟车规则：横向没拉干净（|side|<40）就控制接近速度——先横移再贴近；
+  // 起步并线时横向尚未完全对齐也要提前跟车；不能等两条车道重合才反应
+  var followSide = startPhase ? 55 : 40;
+  // 跟车规则：横向没拉干净就控制接近速度——先横移再贴近；
   // 完全拉到侧面才放开限速——让它超
-  if (ahead && Math.abs(ahead.side) < 40) {
+  if (ahead && Math.abs(ahead.side) < followSide) {
     if (c.passSide !== 0 && Math.abs(ahead.side) > 12) {
       want2 = Math.min(want2, ahead.car.speed + 40);   // 抽头探出半个车身：允许快一截完成超越
     } else if (ahead.d < 70) want2 = Math.min(want2, ahead.car.speed * 0.97);
     else want2 = Math.min(want2, ahead.car.speed + (ahead.d - 70) * 0.3);
   }
   // 预测接近速度：在真正撞上前就收油；起步保持更长的安全间距，不把前车当墙撞
-  if (ahead && Math.abs(ahead.side) < 40) {
+  if (ahead && Math.abs(ahead.side) < followSide) {
     var closingSpeed = c.speed-ahead.car.speed;
     if (closingSpeed > 0 && ahead.d < 125 && ahead.d < 72+closingSpeed*0.8) {
       want2 = Math.min(want2,ahead.car.speed*0.94);
@@ -1029,9 +1035,17 @@ function aiDrive(c, dt) {
     want2 = Math.min(want2, ahead.car.speed * 0.97);
   }
   if (c.avoidLift) want2 *= 1-c.avoidLift;
-  c.braking = c.speed > want2 + 8;
-  if (c.speed < want2) c.speed += 160 * D.acc * dmgAccel(c) * (1 + 0.25 * (c.slipStr || 0)) * dt;
-  else c.speed -= brakePow * dt;
+  // 渐进制动：约0.25秒建立压力，接近目标速度自动收轻；不再速度高8就瞬间满刹
+  var speedExcess = c.speed-want2;
+  c.braking = speedExcess > 2;
+  if (speedExcess > 2) {
+    c.brakeBlend = Math.min(1,(c.brakeBlend || 0)+dt*4);
+    var feather = Math.min(1,Math.max(0.18,speedExcess/24));
+    c.speed = Math.max(want2,c.speed-maxBrake*c.brakeBlend*feather*dt);
+  } else {
+    c.brakeBlend = Math.max(0,(c.brakeBlend || 0)-dt*8);
+    if (c.speed < want2) c.speed += 160 * D.acc * dmgAccel(c) * (1 + 0.25 * (c.slipStr || 0)) * dt;
+  }
 }
 
 // ---------- 尾流：贴在前车正后方的尾流区（长2车位×宽1车位）里，满尾流极速 ×1.25 ----------
@@ -1739,7 +1753,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 7 队 14 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.23.1',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.23.2',W-50,55);
   var modeNames=['普通比赛','生涯模式'];
   for(var mi=0;mi<2;mi++){
     var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
