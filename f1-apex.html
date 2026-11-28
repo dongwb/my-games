@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.23.0
+   极速弯心 APEX RACER · v0.23.1
    现代 F1：七队十四车 + 预测制动 AI + 五档难度 + ×1.25动态尾流 + 五站生涯
+   v0.23.1：修复中等弱于简单的档位倒挂；中等直道实测326/338/350，加速169.6，
+          介于当前简单与v0.22.1中等之间，起步安全和有限避让保持不变
    v0.23.0：中等AI直道实测302/314/326，玩家330，加速与玩家一致；
           起步守发车车道再并线、首弯后再抽头、预测接近提前制动；
           降低碰撞甩头，玩家仅真实内收或贴身时小幅避让（最多20/松油4%）
@@ -374,7 +376,7 @@ function thud() {   // 金属撞击
 var DIFFAI = [
   { label:'新手', skill: -0.08, acc: 0.85, straight: -22 }, // 原简单
   { label:'简单', skill: 0,     acc: 1.05, straight: -15 }, // 原中等
-  { label:'中等', skill: 0.08,  acc: 0.9375, straight: -30 }, // 160×0.9375=150，与玩家一致；直道平均314/最高326
+  { label:'中等', skill: 0.08,  acc: 1.06, straight: -6 },  // 最终直道326/338/350，介于简单329与旧中等约349之间
   { label:'困难', skill: 0.16,  acc: 1.2,  straight: -5 },  // 原困难，完全不变
   { label:'大师', skill: 0.20,  acc: 1.26, straight: -3 }   // 更高一级，适度提升而非暴涨
 ];
@@ -1028,11 +1030,8 @@ function aiDrive(c, dt) {
   }
   if (c.avoidLift) want2 *= 1-c.avoidLift;
   c.braking = c.speed > want2 + 8;
-  if (c.speed < want2) {
-    // 中等与玩家完全一致：加速度150，满尾流同样乘1.13；其他难度保持原设定
-    var slipAccel = D === DIFFAI[2] ? 0.13 : 0.25;
-    c.speed += 160 * D.acc * dmgAccel(c) * (1 + slipAccel * (c.slipStr || 0)) * dt;
-  } else c.speed -= brakePow * dt;
+  if (c.speed < want2) c.speed += 160 * D.acc * dmgAccel(c) * (1 + 0.25 * (c.slipStr || 0)) * dt;
+  else c.speed -= brakePow * dt;
 }
 
 // ---------- 尾流：贴在前车正后方的尾流区（长2车位×宽1车位）里，满尾流极速 ×1.25 ----------
@@ -1740,7 +1739,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 7 队 14 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.23.0',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.23.1',W-50,55);
   var modeNames=['普通比赛','生涯模式'];
   for(var mi=0;mi<2;mi++){
     var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
