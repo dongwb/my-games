@@ -14,13 +14,16 @@
 </head>
 <body>
 <div id="wrap">
-  <canvas id="cv" width="1100" height="750"></canvas>
+  <canvas id="cv" width="1650" height="1125"></canvas>
   <div id="hint"><b>↑/W</b> 油门 · <b>↓/S</b> 刹车 · <b>←→/AD</b> 转向 · <b>V</b> 镜头 · 菜单 <b>Q/E</b> 选赛道 <b>A/D</b> 选难度 <b>Z/X</b> 选车队 <b>C</b> 选车手</div>
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.23.2
-   现代 F1：七队十四车 + 渐进制动 AI + 五档难度 + ×1.25动态尾流 + 五站生涯
+   极速弯心 APEX RACER · v0.24.0
+   现代 F1：七队十四车 + 低强度连续制动 AI + 五档难度 + ×1.25动态尾流 + 五站生涯
+   v0.24.0：比赛渲染提升为1650×1125；路肩适度增加并继续贴合边缘，
+          移除回旋镖与维修通道重叠的缓冲区和全部T编号牌；
+          AI提前按220制动曲线入弯、实际制动力封顶240并连续变化，不再突然重刹
    v0.23.2：取消入弯突然满刹，约0.25秒渐进建压、接近目标自动收轻，峰值封顶430；
           起步并线提前识别车流，保留原刹车预判、首弯安全与五档强度顺序
    v0.23.1：修复中等弱于简单的档位倒挂；中等直道实测326/338/350，加速169.6，
@@ -56,7 +59,7 @@
    v0.16.1：发动机声浪重做——8500~15000rpm、8档转速回落、曲轴/点火谐波、
           双层排气噪声、轻涡轮、油门负载与滤波联动；删除旧低频锯齿主波
    v0.16.0：窄鼻锥/碳纤维底板/Halo/多层翼片/软胎标识；五赛道独立环境、
-          白线边界/砂石与沥青缓冲区/吸能护墙/弯号牌/制动牌/发车格/维修区；
+          白线边界/砂石与沥青缓冲区/吸能护墙/制动牌/发车格/维修区；
           前翼/尾翼/车体/轮胎四区车损，碳纤维碎片与性能衰减；大厅与 HUD 重排
    v0.10.0：赛道库（眼镜蛇/漩涡/战斧）/ AI 赛车线 / 路肩贴弯内缘 /
           尾流 ×1.1 / 修 V 键
@@ -93,6 +96,9 @@
 
 var cv = document.getElementById('cv'), ctx = cv.getContext('2d');
 var W = 1100, H = 750, CX = W / 2, CY = H / 2;
+var RENDER_SCALE = 1.5;                     // 1.5倍渲染分辨率，逻辑坐标与HUD布局保持原样
+cv.width = W*RENDER_SCALE; cv.height = H*RENDER_SCALE;
+ctx.setTransform(RENDER_SCALE,0,0,RENDER_SCALE,0,0);
 
 // ---------- 赛道库 ----------
 // 每条赛道约定：pts[0]→pts[1] 是主直道（行进方向），startS = 起点线距 pts[0] 的沿道距离
@@ -419,7 +425,7 @@ var cars = [];
 function resetDamage(c) {
   c.dmg = { front:0, rear:0, body:0, tyres:0 };
   c.hitFlash = 0; c.damageNotice = ''; c.damageNoticeT = 0;
-  c.steerVis = 0; c.braking = false; c.brakeBlend = 0;
+  c.steerVis = 0; c.braking = false; c.brakeForce = 0;
 }
 function mkCar(i, gx, gy) {
   var c = {
@@ -624,8 +630,8 @@ function btnPath(x, y, w, h, r) {
 }
 cv.addEventListener('click', function (e) {
   var r = cv.getBoundingClientRect();
-  var x = (e.clientX - r.left) * (cv.width / r.width);
-  var y = (e.clientY - r.top) * (cv.height / r.height);
+  var x = (e.clientX - r.left) * (cv.width / r.width) / RENDER_SCALE;
+  var y = (e.clientY - r.top) * (cv.height / r.height) / RENDER_SCALE;
   for (var i = 0; i < BTNS.length; i++) {
     var b = BTNS[i];
     if (x > b.x && x < b.x + b.w && y > b.y && y < b.y + b.h) { b.fn(); break; }
@@ -832,13 +838,14 @@ function drawKerbs() {
   while (j < SEGN) {
     if (turnAt(j) < 0.12) { j++; continue; }
     var sg = crossAt(j) > 0 ? 1 : -1;
-    var e = j, sharp = false;
+    var e = j, maxTurn = turnAt(j);
     while (turnAt(e) > 0.12 && (crossAt(e) > 0 ? 1 : -1) === sg) {
-      if (turnAt(e) > 0.35) sharp = true;
+      maxTurn = Math.max(maxTurn,turnAt(e));
       e++;
-      if (e >= SEGN || e - j > 12) break;      // 不跨跨年界/防死循环
+      if (e >= SEGN || e - j > 12) break;      // 不跨越首尾边界/防死循环
     }
-    if (sharp) drawKerbRun(j, e - 1, sg);
+    // 中等以上弯道才增加路肩；仍由采样钳制贴合边缘，不在草地或路中央乱贴
+    if (maxTurn > 0.28) drawKerbRun(j, e - 1, sg);
     j = e;
   }
 }
@@ -976,10 +983,13 @@ function aiDrive(c, dt) {
   // 目标速度：按前方每个弯的真实半径算允许速度（v = √(横向加速度 × 半径)），
   // 再折算刹车曲线（到弯前正好减到允许速度）——同一个弯每次过都一个速度
   var straightV = (330 + c.team * 2 + D.straight) * dmgTopSpeed(c);
-  // 保留已验证的提前刹车距离；执行端封顶到玩家430，避免突然超过玩家的重刹
-  var brakePow = 460 * (1 + D.skill * 0.8);
-  var maxBrake = Math.min(430,brakePow);
-  var brakeDist = c.speed * c.speed / (2 * brakePow) + 260;
+  // 更早用低制动力完成入弯：刹车曲线按220设计，不在一号弯前临时补一脚430
+  // 先除去弯道技巧倍率，使最终目标沿刹车曲线的下降率仍统一为220
+  var cornerBrake = 220;
+  var brakePow = cornerBrake / (1 + D.skill * 0.5);
+  var maxBrake = 240;
+  var brakeDist = c.speed * c.speed / (2 * cornerBrake) + 320;
+  var roadDecel = 0;
   var want2 = straightV;
   var i = pos.i, acc = 0;
   for (var n = 0; n < 14; n++) {
@@ -996,12 +1006,13 @@ function aiDrive(c, dt) {
       var rCor = ((segLen + lenOut) / 2) / Math.max(0.2, theta) + ROAD_HALF * 0.7;
       var vAllow = Math.sqrt(150 * dmgGrip(c) * rCor);
       var vHere = Math.sqrt(vAllow * vAllow + 2 * brakePow * acc);   // 刹车曲线
-      if (vHere < want2) want2 = vHere;
+      if (vHere < want2) { want2 = vHere; roadDecel = cornerBrake; }
     }
   }
   want2 *= (1 + D.skill * 0.5);
   // 中等的弯道技巧不能再次抬高直道标定；最终实际目标保持平均338、最高350
   if (D === DIFFAI[2] && want2 > straightV) want2 = straightV;
+  if (want2 >= straightV) roadDecel = 0;       // 直道不因为远处弯进入扫描范围就无故刹车
   if (pos.d > ROAD_HALF - 8) want2 = Math.min(want2, 150);   // 真到路沿才收油（赛车线不再被误伤）
   // 车头没对准就减速：转向误差大时硬冲只会切穿内场（治 119° 紧弯切草地）
   var misalign = Math.abs(diff);
@@ -1009,6 +1020,7 @@ function aiDrive(c, dt) {
   if (misalign > 0.65 && apexTurn > 0.4) want2 = Math.min(want2, 150 + (1.2 - Math.min(misalign, 1.2)) * 70);   // 弯中速度压回你能追的区间
   // 尾流按当前基础目标速度动态乘算；不再被固定363上限截断
   if (c.slipStr > 0 && want2 >= straightV) want2 = slipTopSpeed(want2, c);
+  var roadTarget = want2;
   // 起步并线时横向尚未完全对齐也要提前跟车；不能等两条车道重合才反应
   var followSide = startPhase ? 55 : 40;
   // 跟车规则：横向没拉干净就控制接近速度——先横移再贴近；
@@ -1035,17 +1047,20 @@ function aiDrive(c, dt) {
     want2 = Math.min(want2, ahead.car.speed * 0.97);
   }
   if (c.avoidLift) want2 *= 1-c.avoidLift;
-  // 渐进制动：约0.25秒建立压力，接近目标速度自动收轻；不再速度高8就瞬间满刹
+  if (want2 < roadTarget - 0.01) roadDecel = 0; // 交通限速由车距控制，不叠加弯道制动力
+
+  // 连续制动：入弯前馈抵消目标速度的下降，误差只作小幅修正；stepCar的风阻也计入前馈
+  // 制动力最多240，并以600/秒渐进建立；不再围绕目标速度反复满刹、给油
+  c.aiTargetSpeed = want2;
   var speedExcess = c.speed-want2;
-  c.braking = speedExcess > 2;
-  if (speedExcess > 2) {
-    c.brakeBlend = Math.min(1,(c.brakeBlend || 0)+dt*4);
-    var feather = Math.min(1,Math.max(0.18,speedExcess/24));
-    c.speed = Math.max(want2,c.speed-maxBrake*c.brakeBlend*feather*dt);
-  } else {
-    c.brakeBlend = Math.max(0,(c.brakeBlend || 0)-dt*8);
-    if (c.speed < want2) c.speed += 160 * D.acc * dmgAccel(c) * (1 + 0.25 * (c.slipStr || 0)) * dt;
-  }
+  var brakeDemand = roadDecel-c.speed*0.22+speedExcess*8;
+  brakeDemand = Math.max(0,Math.min(maxBrake,brakeDemand));
+  var oldBrake = c.brakeForce || 0;
+  var brakeRate = brakeDemand > oldBrake ? 600 : 900;
+  c.brakeForce = oldBrake + Math.max(-brakeRate*dt,Math.min(brakeRate*dt,brakeDemand-oldBrake));
+  c.braking = c.brakeForce > 5 || brakeDemand > 5;
+  var aiAccel = c.speed < want2 ? 160*D.acc*dmgAccel(c)*(1+0.25*(c.slipStr||0)) : 0;
+  c.speed = Math.max(0,c.speed+(aiAccel-c.brakeForce)*dt);
 }
 
 // ---------- 尾流：贴在前车正后方的尾流区（长2车位×宽1车位）里，满尾流极速 ×1.25 ----------
@@ -1352,8 +1367,17 @@ function buildTrackDressing() {
     var ind=insideDir(co.apex), ox=-ind[0], oy=-ind[1];
     var rot=Math.atan2(ty,tx);
     if (ox*(-ty)+oy*tx < 0) rot += Math.PI;
-    RUNOFFS.push({ apex:co.apex, corner:co.n, x:b[0]+ox*(ROAD_HALF+59), y:b[1]+oy*(ROAD_HALF+59),
-      rx:100+co.turn*55, ry:48+co.turn*23, rot:rot, type:(co.apex+trackIdx)%2 ? 'gravel' : 'runoff' });
+    var rx=100+co.turn*55, ry=48+co.turn*23;
+    var cx=b[0]+ox*(ROAD_HALF+59), cy=b[1]+oy*(ROAD_HALF+59);
+    // 缓冲区不能压进维修通道或维修间；回旋镖内钩原有的重叠贴膜按此规则直接移除
+    var localX=(cx-SEG0OX)*SEG0X+(cy-SEG0OY)*SEG0Y;
+    var localY=(cx-SEG0OX)*(-SEG0Y)+(cy-SEG0OY)*SEG0X;
+    var localRot=rot-Math.atan2(SEG0Y,SEG0X), rc=Math.cos(localRot), rs=Math.sin(localRot);
+    var ex=Math.sqrt(rx*rx*rc*rc+ry*ry*rs*rs), ey=Math.sqrt(rx*rx*rs*rs+ry*ry*rc*rc);
+    var touchesPit=localX+ex>START_S-590 && localX-ex<START_S+970 && localY+ey>85 && localY-ey<270;
+    if (touchesPit) continue;
+    RUNOFFS.push({ apex:co.apex, corner:co.n, x:cx, y:cy, rx:rx, ry:ry, rot:rot,
+      type:(co.apex+trackIdx)%2 ? 'gravel' : 'runoff' });
   }
   var rnd = seededRand(9187 + trackIdx*7919);
   for (var i = 0; i < SEGN; i++) {
@@ -1491,12 +1515,6 @@ function drawTrackFurniture() {
     ctx.fillStyle='#1b2024'; ctx.font='bold 10px sans-serif'; ctx.textAlign='center'; ctx.fillText(String(dist),bx,by+4);
   }
   ctx.restore();
-  for (var c=0;c<CORNERS.length;c++) {
-    var co=CORNERS[c]; if (co.turn<0.38) continue;
-    var p=TRACK[co.apex], ind=insideDir(co.apex), bx2=p[0]-ind[0]*(ROAD_HALF+33), by2=p[1]-ind[1]*(ROAD_HALF+33);
-    ctx.fillStyle='#f0f0e9'; ctx.fillRect(bx2-13,by2-10,26,20);
-    ctx.fillStyle='#171c20'; ctx.font='bold 10px sans-serif'; ctx.textAlign='center'; ctx.fillText('T'+co.n,bx2,by2+4);
-  }
 }
 function drawTrack() {
   var T=THEMES[TRACKS[trackIdx].theme];
@@ -1753,7 +1771,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 7 队 14 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.23.2',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.24.0',W-50,55);
   var modeNames=['普通比赛','生涯模式'];
   for(var mi=0;mi<2;mi++){
     var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
