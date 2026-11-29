@@ -19,8 +19,11 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.27.0
-   现代 F1：双人自由选车队/车手 + 七队十四车 + 五档难度 + 五站生涯
+   极速弯心 APEX RACER · v0.28.0
+   现代 F1：双人完赛即退场 + 七队十四车 + 五档难度 + 五站生涯
+   v0.28.0：人类与AI冲线后立即退出赛道，不再移动、碰撞或提供尾流；
+          完赛名次按冲线时间锁定，另一人继续比赛，最后一名人类冲线当帧结算；
+          共享镜头与声浪切换到仍在比赛的玩家，已完赛HUD显示成绩和等待状态
    v0.27.0：P1/P2分别选择任意车队和车手，可同队或不同队；点击车手卡切换编辑，
           Tab切换玩家，Z/X和C只修改当前玩家；生涯同时锁定两人的独立选择
    v0.26.0：大厅可选单人/双人普通比赛或生涯；P1 WASD、P2方向键独立驾驶，
@@ -228,6 +231,12 @@ function overView() {                              // 全景视角的缩放+居�
 }
 function camFollow(c, dt) {
   var second = playerCount === 2 ? player2() : null;
+  // 完赛车辆已经退场；只剩一名玩家时，镜头立即改为单独跟随仍在比赛的人
+  if (state === 'race') {
+    if (c && c.finished) c = second && !second.finished ? second : null;
+    if (second && (second.finished || second === c)) second = null;
+  }
+  if (!c) return;
   if (!second) {                         // 单人镜头保持原样
     cam.scale = 1;
     var tx = c.x - W / 2, ty = c.y - H / 2;
@@ -557,12 +566,13 @@ function nextCareerRound() {
 function exitCareer() {
   career=null;menuMode='quick';state='menu';engineStop();
 }
+function compareRaceOrder(a,b) {
+  if(a.finished&&b.finished)return a.finishT-b.finishT;
+  if(a.finished)return -1;if(b.finished)return 1;
+  return progress(b)-progress(a);
+}
 function finalRaceOrder() {
-  return cars.slice().sort(function(a,b) {
-    if(a.finished&&b.finished)return a.finishT-b.finishT;
-    if(a.finished)return -1;if(b.finished)return 1;
-    return progress(b)-progress(a);
-  });
+  return cars.slice().sort(compareRaceOrder);
 }
 function awardCareerPoints() {
   if(!career||career.scored)return;
@@ -611,6 +621,10 @@ function player() {
   return cars[0];
 }
 function player2() { for (var i = 0; i < cars.length; i++) if (cars[i].human === 2) return cars[i]; return null; }
+function focusPlayer() {
+  var first=player(),second=player2();
+  return state==='race'&&first&&first.finished&&second&&!second.finished?second:first;
+}
 function startQual() {
   // 单人独自排位；双人同时上道、互不碰撞，各自完成 2 个飞驰圈
   if(career){
@@ -837,7 +851,11 @@ function stepCar(c, dt, isPlayer) {
     c.lap++;
     c.lapT = 0;
     c.lastSeg = ns.i;
-    if (c.lap > TOTAL_LAPS && !c.finished) { c.finished = true; c.finishT = raceT; }
+    if (c.lap > TOTAL_LAPS && !c.finished) {
+      c.finished = true; c.finishT = raceT;
+      // 冲线即退场：保留成绩对象，但不再移动、碰撞、提供尾流或改变实时名次
+      c.speed = 0; c.latS = 0; c.slipFrom = null; c.slipStr = 0; c.slip = false; c.braking = false;
+    }
   } else if (ns.i > 2) {
     c.lastSeg = ns.i;
   }
@@ -850,7 +868,7 @@ function carAhead(c) {   // 正前方最近的车（同向、横向差一个车�
   var best = null, bestD = 1e9, bestSide = 0;
   for (var i = 0; i < cars.length; i++) {
     var o = cars[i];
-    if (o === c) continue;
+    if (o === c || o.finished) continue;
     var dx = o.x - c.x, dy = o.y - c.y;
     var fwd = dx*fx + dy*fy;
     if (fwd < 5 || fwd > 260) continue;
@@ -1051,7 +1069,7 @@ function aheadPt(pos, dist) {   // 沿中线从 pos 往前走 dist 的点
 // 玩家明确收进内线或已经贴身时，AI才让出少量空间；普通并排不会一路躲车
 function playerDiveAvoidance(c, tp, pos, dt) {
   var me = null, humanDistance = 1e9;
-  for (var i = 0; i < cars.length; i++) if (isHuman(cars[i])) {
+  for (var i = 0; i < cars.length; i++) if (isHuman(cars[i]) && !cars[i].finished) {
     var hd = (cars[i].x-c.x)*(cars[i].x-c.x)+(cars[i].y-c.y)*(cars[i].y-c.y);
     if(hd<humanDistance){me=cars[i];humanDistance=hd;}
   }
@@ -1150,7 +1168,7 @@ function aiDrive(c, dt) {
   // 并排只做小幅侧向间隔，不再用径向斥力把车头突然推偏；正后方由预测制动处理
   for (var oi = 0; oi < cars.length; oi++) {
     var o = cars[oi];
-    if (o === c || isHuman(o)) continue;
+    if (o === c || isHuman(o) || o.finished) continue;
     var rdx = c.x-o.x, rdy = c.y-o.y;
     var fwdGap = rdx*Math.cos(c.angle)+rdy*Math.sin(c.angle);
     var sideGap = rdx*ppx+rdy*ppy, sideAbs = Math.abs(sideGap);
@@ -1259,7 +1277,7 @@ function slipCheck(me) {   // 返回 {car, str}：尾流按距离/对正程度�
   var best = null, bestStr = 0;
   for (var i = 0; i < cars.length; i++) {
     var o = cars[i];
-    if (o === me) continue;
+    if (o === me || o.finished) continue;
     var fx = Math.cos(o.angle), fy = Math.sin(o.angle);
     var dx = me.x - o.x, dy = me.y - o.y;
     var back = -(dx * fx + dy * fy);
@@ -1366,7 +1384,7 @@ function applyImpact(c, nx, ny, rel) {
 // ---------- 高速风阻流线（很淡，只在你高速时出现） ----------
 var winds = [];
 function stepWinds(dt) {
-  var me = player();
+  var me = focusPlayer();
   if (me && me.speed > 240 && Math.random() < (me.speed - 230) * 0.02) {
     var fx = Math.cos(me.angle), fy = Math.sin(me.angle);
     var aheadD = 80 + Math.random() * 220;
@@ -1406,6 +1424,7 @@ function carCollide(dt) {
   for (var i = 0; i < cars.length; i++) {
     for (var j = i + 1; j < cars.length; j++) {
       var a = cars[i], b = cars[j];
+      if (a.finished || b.finished) continue;       // 已退场车辆不能成为隐形碰撞障碍
       var dx = b.x - a.x, dy = b.y - a.y, d2 = dx*dx + dy*dy;
       if (d2 > 70*70 || d2 < 0.01) continue;
       // 长方形判定（车长 65 车宽 37，在各自车身系里算重叠）——并排跟车不再被圆形判定误伤
@@ -1453,17 +1472,17 @@ function progress(c) {
   // lap 在起点线才增加，因此里程也以起点线为0点；压线时不会凭空多出一圈
   return c.lap*TRACK_LEN+(d-START_S+TRACK_LEN)%TRACK_LEN;
 }
-function raceOrder() { return cars.slice().sort(function(a,b){ return progress(b)-progress(a); }); }
+function raceOrder() { return finalRaceOrder(); }
 function gapToAhead(c, order) {
   var idx=order.indexOf(c); if(idx<=0)return 'LEADER';
+  if(c.finished&&order[idx-1].finished)return '+'+Math.max(0,c.finishT-order[idx-1].finishT).toFixed(1);
   var metres=progress(order[idx-1])-progress(c);
   if (metres>=TRACK_LEN) return '+'+Math.floor(metres/TRACK_LEN)+' LAP';
   return '+'+(metres/Math.max(120,(c.speed+order[idx-1].speed)*0.5)).toFixed(1);
 }
 function positionOf(c) {
-  var pos = 1;
-  for (var i = 0; i < cars.length; i++) if (cars[i] !== c && progress(cars[i]) > progress(c)) pos++;
-  return pos;
+  // 与最终成绩共用排序：完赛者按冲线时间锁定，未完赛者才继续比较赛道进度
+  return finalRaceOrder().indexOf(c)+1;
 }
 function fmtT(t) {
   var m = Math.floor(t / 60), s = (t % 60).toFixed(2);
@@ -1481,7 +1500,7 @@ function update(dt) {
   if (state !== 'race') return;
   raceT += dt;
   if (startLights > 0) {
-    startLights -= dt; engineTick(player() ? player().speed : 0);
+    startLights -= dt; engineTick(focusPlayer() ? focusPlayer().speed : 0);
     if (startLights <= 0) { lightsOutT=0.8; beep(980,0.16,0.055); }
     return;
   }
@@ -1489,7 +1508,10 @@ function update(dt) {
 
   for (var i = 0; i < cars.length; i++) {
     var c = cars[i];
-    if (c.finished) { c.speed *= (1 - dt * 0.8); }
+    if (c.finished) {
+      c.speed = 0; c.latS = 0; c.slipFrom = null; c.slipStr = 0; c.slip = false; c.braking = false;
+      continue;                                   // 成绩仍保留，车辆本身已经退出比赛世界
+    }
     var sf = slipCheck(c);
     c.slipFrom = sf.car; c.slipStr = sf.str; c.slip = sf.str > 0.3;
     if (isHuman(c)) stepCar(c, dt, true);
@@ -1501,7 +1523,7 @@ function update(dt) {
   stepWinds(dt);
   updateKerbShake(dt);
   camFollow(player(), dt);
-  engineTick(player() ? player().speed : 0);
+  engineTick(focusPlayer() ? focusPlayer().speed : 0);
 
   if (allHumansDone(true)) {
     if(career)awardCareerPoints();
@@ -1752,6 +1774,7 @@ function drawTrack() {
   ctx.restore();
 }
 function drawCar(c) {
+  if (c.finished) return;                          // 冲线后的赛车不再绘制在赛道或成绩页背景中
   var T=teamStyle(c), d=c.dmg||{front:0,rear:0,body:0,tyres:0};
   var carbon='#14191d', tyre='#0b0e10', rim='#69737a';
   ctx.save(); ctx.translate(c.x,c.y); ctx.rotate(c.angle); ctx.scale(1.4,1.4);
@@ -1835,9 +1858,12 @@ function drawDoubleTop(c,x) {
     ctx.fillStyle='#c8d3de';ctx.font='12px sans-serif';
     ctx.fillText('本圈 '+fmtT(c.lapT)+'   最快 '+(c.qBest?fmtT(c.qBest):'--:--')+(c.qLaps>=2?' · 已完成':''),x,36);
   }else{
-    ctx.fillText(label+' · 名次 P'+positionOf(c),x,16);
+    ctx.fillText(label+(c.finished?' · 已完赛 P'+positionOf(c):' · 名次 P'+positionOf(c)),x,16);
     ctx.fillStyle='#c8d3de';ctx.font='12px sans-serif';
-    ctx.fillText('第 '+Math.min(c.lap,TOTAL_LAPS)+'/'+TOTAL_LAPS+' 圈   '+Math.round(c.speed)+' km/h   本圈 '+fmtT(c.lapT)+(c.slip?'   ⚡×1.25':''),x,36);
+    if(c.finished){
+      var other=c.human===2?player():player2();
+      ctx.fillText('总时间 '+fmtT(c.finishT)+'   最快 '+fmtT(c.bestLap)+(other&&!other.finished?'   · 等待 P'+other.human:''),x,36);
+    }else ctx.fillText('第 '+Math.min(c.lap,TOTAL_LAPS)+'/'+TOTAL_LAPS+' 圈   '+Math.round(c.speed)+' km/h   本圈 '+fmtT(c.lapT)+(c.slip?'   ⚡×1.25':''),x,36);
   }
 }
 function drawHUD() {
@@ -1925,12 +1951,12 @@ function drawBroadcastHUD() {
   ctx.strokeStyle='rgba(235,238,235,0.42)';ctx.lineWidth=3;ctx.lineJoin='round';ctx.stroke();
   ctx.fillStyle='#f2f3ee';ctx.beginPath();ctx.arc(mapX(SEG0OX+SEG0X*START_S),mapY(SEG0OY+SEG0Y*START_S),2.3,0,Math.PI*2);ctx.fill();
   for(i=0;i<cars.length;i++){
-    var c=cars[i];if(isHuman(c))continue;ctx.fillStyle=teamStyle(c).body;ctx.strokeStyle='rgba(255,255,255,0.5)';ctx.lineWidth=.7;
+    var c=cars[i];if(isHuman(c)||c.finished)continue;ctx.fillStyle=teamStyle(c).body;ctx.strokeStyle='rgba(255,255,255,0.5)';ctx.lineWidth=.7;
     ctx.beginPath();ctx.arc(mapX(c.x),mapY(c.y),3,0,Math.PI*2);ctx.fill();ctx.stroke();
   }
   var hs=humanCars();
   for(i=0;i<hs.length;i++){
-    var hc=hs[i];ctx.fillStyle=hc.human===2?'#6ee7ff':'#ffe14d';ctx.strokeStyle='#ffffff';ctx.lineWidth=1.2;
+    var hc=hs[i];if(hc.finished)continue;ctx.fillStyle=hc.human===2?'#6ee7ff':'#ffe14d';ctx.strokeStyle='#ffffff';ctx.lineWidth=1.2;
     ctx.beginPath();ctx.arc(mapX(hc.x),mapY(hc.y),4.5,0,Math.PI*2);ctx.fill();ctx.stroke();
   }
   if(state!=='race')return;
@@ -2188,8 +2214,9 @@ function draw() {
   }
   drawTrack();
   drawWinds();
-  if (player() && player().slipFrom) {               // 尾流带：前车尾部拖着一条向后流动的低压气带
-    var wo = player().slipFrom;
+  var focus = focusPlayer();
+  if (focus && focus.slipFrom) {                     // 尾流带跟随仍在比赛的玩家
+    var wo = focus.slipFrom;
     ctx.save();
     ctx.translate(wo.x, wo.y);
     ctx.rotate(wo.angle);
