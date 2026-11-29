@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.29.0
+   极速弯心 APEX RACER · v0.30.0
    现代 F1：双人左右独立分屏 + 七队十四车 + 五档难度 + 五站生涯
+   v0.30.0：双人榜单恢复为原来的连续单列样式，P1～P14按顺序完整显示；
+          缩小后放在底部中央，小地图与车损分列两侧，不遮挡任何一边的赛道
    v0.29.0：P1固定左屏、P2固定右屏，各自独立近追镜头，不再共享缩放；
           完整14车积分榜、双方小地图与车损移入底部独立信息区，不遮挡赛车；
           排位与正赛均支持分屏，V键切换全赛道总览，完赛等待仍留在各自屏幕
@@ -2007,24 +2009,29 @@ function drawSplitDamage(c,x,y,w) {
 function drawSplitTiming() {
   var y=H-SPLIT_BOTTOM,half=W/2,order=state==='race'?raceOrder():cars.slice().sort(function(a,b){return (a.qBest||999)-(b.qBest||999);});
   ctx.fillStyle='rgba(7,11,16,0.97)';ctx.fillRect(0,y,W,SPLIT_BOTTOM);
-  ctx.fillStyle='rgba(255,255,255,0.09)';ctx.fillRect(0,y,W,1);ctx.fillRect(half-1,y,2,SPLIT_BOTTOM);
+  ctx.fillStyle='rgba(255,255,255,0.09)';ctx.fillRect(0,y,W,1);
+  // 总榜保持原来的单列样式，连续显示P1～P14；缩小编排在底部中央，绝不覆盖世界视口。
+  var tw=216,tx=CX-tw/2,rowH=10.2;
+  ctx.fillStyle='rgba(8,12,17,0.94)';btnPath(tx,y+4,tw,SPLIT_BOTTOM-10,6);ctx.fill();
+  ctx.textBaseline='middle';ctx.textAlign='left';ctx.fillStyle='#8e9aa4';ctx.font='bold 8px sans-serif';
+  ctx.fillText(state==='race'?'LIVE TIMING · '+FIELD_SIZE+' CARS':'QUALIFYING · '+FIELD_SIZE+' CARS',tx+9,y+15);
+  ctx.textAlign='right';ctx.fillText(state==='race'?'INTERVAL':'BEST LAP',tx+tw-8,y+15);
+  for(var row=0;row<order.length;row++){
+    var c=order[row],ry=y+29+row*rowH,human=isHuman(c),hc=human?(c.human===2?'#6ee7ff':'#ffe14d'):null;
+    if(human){ctx.fillStyle=c.human===2?'rgba(50,180,220,0.20)':'rgba(244,211,94,0.13)';ctx.fillRect(tx+2,ry-rowH/2,tw-4,rowH);}
+    ctx.fillStyle=teamStyle(c).body;ctx.fillRect(tx+6,ry-4,3,8);
+    ctx.textAlign='left';ctx.fillStyle=hc||'#c8d3de';ctx.font='bold 8px sans-serif';ctx.fillText('P'+(row+1),tx+15,ry);
+    ctx.fillStyle=hc||'#edf1f1';ctx.font='bold 9px sans-serif';ctx.fillText(driverCode(c),tx+51,ry);
+    ctx.textAlign='right';ctx.fillStyle=hc||'#9eabb4';ctx.font='8px sans-serif';
+    ctx.fillText(state==='race'?gapToAhead(c,order):(c.qBest?fmtT(c.qBest):'--:--'),tx+tw-8,ry);
+  }
+  // 小地图与车损分列总榜两侧，不再把名次按屏幕拆成两组。
   for(var side=0;side<2;side++){
-    var base=side*half,focus=side===0?player():player2(),color=side===0?'#ffe14d':'#6ee7ff';
-    ctx.textAlign='left';ctx.textBaseline='middle';ctx.fillStyle=color;ctx.font='bold 11px sans-serif';
-    ctx.fillText('P'+(side+1)+' '+driverCode(focus)+(side===0?' · 左屏':' · 右屏'),base+12,y+17);
-    ctx.fillStyle='#74838e';ctx.font='9px sans-serif';ctx.textAlign='right';ctx.fillText(state==='race'?'LIVE TIMING':'QUALIFYING',base+252,y+17);
-    for(var row=0;row<7;row++){
-      var idx=side*7+row;if(idx>=order.length)continue;
-      var c=order[idx],ry=y+41+row*18,human=isHuman(c),hc=human?(c.human===2?'#6ee7ff':'#ffe14d'):null;
-      if(human){ctx.fillStyle=c.human===2?'rgba(50,180,220,0.16)':'rgba(244,211,94,0.10)';ctx.fillRect(base+8,ry-8,250,17);}
-      ctx.fillStyle=teamStyle(c).body;ctx.fillRect(base+12,ry-6,3,12);
-      ctx.textAlign='left';ctx.fillStyle=hc||'#c8d3de';ctx.font='bold 10px sans-serif';ctx.fillText('P'+(idx+1),base+22,ry);
-      ctx.fillStyle=hc||'#edf1f1';ctx.font='bold 11px sans-serif';ctx.fillText(driverCode(c),base+56,ry);
-      ctx.textAlign='right';ctx.fillStyle=hc||'#8e9ca6';ctx.font='9px sans-serif';
-      ctx.fillText(state==='race'?gapToAhead(c,order):(c.qBest?fmtT(c.qBest):'--:--'),base+252,ry);
-    }
-    drawSplitDamage(focus,base+274,y+40,108);
-    drawSplitMap(focus,base+394,y+35,140,124);
+    var focus=side===0?player():player2(),color=side===0?'#ffe14d':'#6ee7ff';
+    ctx.fillStyle=color;ctx.font='bold 11px sans-serif';ctx.textAlign=side===0?'left':'right';
+    ctx.fillText('P'+(side+1)+' '+driverCode(focus)+(side===0?' · 左屏':' · 右屏'),side===0?18:W-18,y+17);
+    drawSplitDamage(focus,side===0?18:W-148,y+40,130);
+    drawSplitMap(focus,side===0?164:676,y+30,260,132);
   }
   ctx.textAlign='left';
 }
