@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.24.0
+   极速弯心 APEX RACER · v0.25.0
    现代 F1：七队十四车 + 低强度连续制动 AI + 五档难度 + ×1.25动态尾流 + 五站生涯
+   v0.25.0：路肩由22组扩至51组，五张赛道均至少翻倍；绘制与轮胎接触共用几何，
+          压路肩时仅赛道世界层轻微震动，最大1.6逻辑像素，HUD不动且车辆物理不变
    v0.24.0：比赛渲染提升为1650×1125；路肩适度增加并继续贴合边缘，
           移除回旋镖与维修通道重叠的缓冲区和全部T编号牌；
           AI提前按220制动曲线入弯、实际制动力封顶240并连续变化，不再突然重刹
@@ -166,7 +168,8 @@ var BD = { x0: 0, y0: 0, x1: 0, y1: 0 };
 var MAP_BD = { x0:0, y0:0, x1:0, y1:0 };
 var SEG_START = [], TRACK_LEN = 1;
 var SEG0X = 1, SEG0Y = 0, SEG0OX = 0, SEG0OY = 0;
-var RUNOFFS = [], CORNERS = [], SCENERY = [], ASPHALT_MARKS = [];
+var RUNOFFS = [], CORNERS = [], SCENERY = [], ASPHALT_MARKS = [], KERBS = [];
+var camShake = 0, kerbContactAmount = 0;
 var GRID_OFFS = [];
 for (var gi=0;gi<14;gi++) GRID_OFFS.push([-60-gi*55,gi%2?28:-28]);
 var THEMES = {
@@ -522,7 +525,7 @@ function startRace() {
     c.angle = Math.atan2(SEG0Y, SEG0X);
     cars.push(c);
   }
-  raceT = 0; startLights = 2.2; lightsOutT = 0; sparks = []; debris = [];
+  raceT = 0; camShake = 0; kerbContactAmount = 0; startLights = 2.2; lightsOutT = 0; sparks = []; debris = [];
   state = 'race';
   engineStart();
 }
@@ -541,7 +544,7 @@ function startQual() {
   var c = mkCar(0, SEG0OX + SEG0X * (START_S - 150), SEG0OY + SEG0Y * (START_S - 150));
   c.angle = Math.atan2(SEG0Y, SEG0X);
   cars.push(c);
-  raceT = 0; qualEndT = 0; qualCD = 5; startLights = 0; lightsOutT = 0; sparks = []; debris = [];
+  raceT = 0; camShake = 0; kerbContactAmount = 0; qualEndT = 0; qualCD = 5; startLights = 0; lightsOutT = 0; sparks = []; debris = [];
   state = 'qual';
   engineStart();
 }
@@ -584,7 +587,7 @@ function raceFromQual() {
     c.prevX = c.x; c.prevY = c.y;
     resetDamage(c);                              // 排位到正赛前完成检修，不带旧车损发车
   }
-  raceT = 0; startLights = 2.2; lightsOutT = 0; sparks = []; debris = [];
+  raceT = 0; camShake = 0; kerbContactAmount = 0; startLights = 2.2; lightsOutT = 0; sparks = []; debris = [];
   state = 'race';
 }
 
@@ -776,7 +779,7 @@ function crossAt(j) {   // 顶点 j 的转向（符号 = 左/右）
 }
 
 // ---------- 路肩：沿中线采样 + 法线偏移 + 钳到路面外，永远贴着沥青边缘 ----------
-function drawKerbRun(vs, ve, sg) {
+function buildKerbRun(vs, ve, sg) {
   var RK = ROAD_HALF + 4;
   // 路径点列：入口 55px 前 → vs..ve 各顶点 → 出口 55px 后
   var pts = [];
@@ -816,16 +819,30 @@ function drawKerbRun(vs, ve, sg) {
       }
     }
   }
+  // 采样同时用于绘制和轮胎接触判定；空隙必须真实断开，不能连线或判定跨越路面
+  var paths = [], line = [];
+  for (var r = 0; r < samples.length; r++) {
+    if (r > 0) {
+      var gx = samples[r][0] - samples[r-1][0], gy = samples[r][1] - samples[r-1][1];
+      if (gx*gx + gy*gy > 1600) {
+        if (line.length > 1) paths.push(line);
+        line = [];
+      }
+    }
+    line.push(samples[r]);
+  }
+  if (line.length > 1) paths.push(line);
+  return paths;
+}
+function drawKerbRun(paths) {
+  if (!paths.length) return;
   // 白底红杠经典路肩带：先深色描边贴地，再铺白底，最后叠红色虚线——简单干净
-  // （相邻采样点距离过远说明中间被"无边缘区"跳过 → 断线另起，绝不横跨路面）
-  if (samples.length < 2) return;
   ctx.lineJoin = 'round'; ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.moveTo(samples[0][0], samples[0][1]);
-  for (var r = 1; r < samples.length; r++) {
-    var gx = samples[r][0] - samples[r-1][0], gy = samples[r][1] - samples[r-1][1];
-    if (gx*gx + gy*gy > 1600) ctx.moveTo(samples[r][0], samples[r][1]);
-    else ctx.lineTo(samples[r][0], samples[r][1]);
+  for (var p = 0; p < paths.length; p++) {
+    var line = paths[p];
+    ctx.moveTo(line[0][0],line[0][1]);
+    for (var r = 1; r < line.length; r++) ctx.lineTo(line[r][0],line[r][1]);
   }
   ctx.strokeStyle = 'rgba(20,24,30,0.5)'; ctx.lineWidth = 15; ctx.stroke();
   ctx.strokeStyle = '#f2f2f2'; ctx.lineWidth = 12; ctx.stroke();
@@ -833,7 +850,12 @@ function drawKerbRun(vs, ve, sg) {
   ctx.strokeStyle = '#c0392b'; ctx.stroke();
   ctx.setLineDash([]);
 }
-function drawKerbs() {
+function addKerb(vs, ve, sg, kind) {
+  var paths = buildKerbRun(vs,ve,sg);
+  if (paths.length) KERBS.push({ paths:paths, vs:vs, ve:ve, sg:sg, kind:kind });
+}
+function buildKerbs() {
+  KERBS = [];
   var j = 0;
   while (j < SEGN) {
     if (turnAt(j) < 0.12) { j++; continue; }
@@ -844,10 +866,38 @@ function drawKerbs() {
       e++;
       if (e >= SEGN || e - j > 12) break;      // 不跨越首尾边界/防死循环
     }
-    // 中等以上弯道才增加路肩；仍由采样钳制贴合边缘，不在草地或路中央乱贴
-    if (maxTurn > 0.28) drawKerbRun(j, e - 1, sg);
+    // 更多弯心铺内侧路肩；中等以上弯道再在出口外侧增加一条，合计至少翻倍
+    if (maxTurn > 0.20) addKerb(j,e-1,sg,'inside');
+    if (maxTurn > 0.28) addKerb(e-1,e-1,-sg,'exit');
     j = e;
   }
+}
+function drawKerbs() {
+  for (var i = 0; i < KERBS.length; i++) drawKerbRun(KERBS[i].paths);
+}
+function kerbContact(c) {
+  if (!c || c.speed < 45) return 0;
+  var best = 20;                               // 路肩半宽 + 轮胎可压到的范围
+  for (var i = 0; i < KERBS.length; i++) {
+    var paths = KERBS[i].paths;
+    for (var p = 0; p < paths.length; p++) {
+      var line = paths[p];
+      for (var r = 1; r < line.length; r++) {
+        var d = segDist(c.x,c.y,line[r-1],line[r]);
+        if (d < best) best = d;
+      }
+    }
+  }
+  return Math.max(0,1-best/20);
+}
+function updateKerbShake(dt) {
+  var me = player(), contact = kerbContact(me);
+  kerbContactAmount = contact;
+  var speedFactor = me ? Math.min(1,me.speed/260) : 0;
+  var target = contact*(0.35+0.65*speedFactor)*1.6; // 最大仅1.6逻辑像素，HUD不震
+  var rate = target > camShake ? 18 : 10;
+  camShake += (target-camShake)*Math.min(1,dt*rate);
+  if (camShake < 0.001) camShake = 0;
 }
 function aheadPt(pos, dist) {   // 沿中线从 pos 往前走 dist 的点
   var i = pos.i, t = pos.t, left = dist;
@@ -1303,6 +1353,7 @@ function update(dt) {
   stepSparks(dt);
   stepDebris(dt);
   stepWinds(dt);
+  updateKerbShake(dt);
   camFollow(player(), dt);
   engineTick(player() ? player().speed : 0);
 
@@ -1324,6 +1375,7 @@ function updateQual(dt) {
     else { aiDrive(c, dt); stepCar(c, dt, false); }
   }
   stepSparks(dt); stepDebris(dt); stepWinds(dt);
+  updateKerbShake(dt);
   camFollow(player(), dt);
   engineTick(player() ? player().speed : 0);
   if (player() && player().qLaps >= 2) {
@@ -1350,6 +1402,8 @@ function buildTrackDressing() {
     if (maxTurn > 0.28) CORNERS.push({ n:CORNERS.length+1, start:j, end:e-1, apex:apex, turn:maxTurn, sg:sg });
     j = e;
   }
+  buildKerbs();
+  camShake = 0; kerbContactAmount = 0;
   // 只给真正的重刹/低速弯配置大缓冲区，避免把赛道做成堆满色块的游乐场
   var candidates = CORNERS.slice().sort(function(a,b){ return b.turn-a.turn; });
   for (var ci = 0; ci < candidates.length && RUNOFFS.length < 4; ci++) {
@@ -1771,7 +1825,7 @@ function drawMenu() {
   ctx.fillText('APEX RACER  /  FORMULA RACING SERIES',50,61);
   ctx.fillStyle='#f5f6f3';ctx.font='bold 46px sans-serif';ctx.fillText('极速弯心',50,111);
   ctx.fillStyle='#7f8c97';ctx.font='15px sans-serif';ctx.fillText('现代 F1 声浪 · 单人排位 · 7 队 14 车正赛',52,148);
-  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.24.0',W-50,55);
+  ctx.textAlign='right';ctx.fillStyle='#596671';ctx.font='13px sans-serif';ctx.fillText('v0.25.0',W-50,55);
   var modeNames=['普通比赛','生涯模式'];
   for(var mi=0;mi<2;mi++){
     var mx=520+mi*248,my=66,active=(mi===0?'quick':'career')===menuMode;
@@ -1913,6 +1967,10 @@ function draw() {
   ctx.clearRect(0, 0, W, H);
   if (state === 'menu') { drawMenu(); return; }
   ctx.save();
+  if ((state === 'race' || state === 'qual') && camShake > 0) {
+    var phase = raceT*75;
+    ctx.translate(Math.sin(phase*1.7)*camShake,Math.cos(phase*2.1)*camShake*0.65);
+  }
   if (camMode === 1) {                    // 全景：拉远看全图
     var ov = overView();
     ctx.scale(ov.s, ov.s);
