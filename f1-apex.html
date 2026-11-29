@@ -19,10 +19,11 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.30.0
+   极速弯心 APEX RACER · v0.31.0
    现代 F1：双人左右独立分屏 + 七队十四车 + 五档难度 + 五站生涯
-   v0.30.0：双人榜单恢复为原来的连续单列样式，P1～P14按顺序完整显示；
-          缩小后放在底部中央，小地图与车损分列两侧，不遮挡任何一边的赛道
+   v0.31.0：左右半屏各复制一张单人原样式榜单，位置、尺寸、字号与P1～P14顺序一致；
+          只调整榜单，底部小地图、车损和玩家标识保持v0.30.0的位置不变
+   v0.30.0：双人榜单曾改为底部中央的缩小单列总榜，本版按反馈替换为左右两张完整榜单
    v0.29.0：P1固定左屏、P2固定右屏，各自独立近追镜头，不再共享缩放；
           完整14车积分榜、双方小地图与车损移入底部独立信息区，不遮挡赛车；
           排位与正赛均支持分屏，V键切换全赛道总览，完赛等待仍留在各自屏幕
@@ -2006,29 +2007,33 @@ function drawSplitDamage(c,x,y,w) {
     ctx.textAlign='right';ctx.fillStyle='#9aa8b2';ctx.font='9px sans-serif';ctx.fillText(Math.round(v)+'%',x+w,ry+1);ctx.textAlign='left';
   }
 }
+function drawSplitTimingTower(base,order) {
+  // 每个半屏都复制单人原榜单：相同的位置、尺寸、字号与连续P1～P14阅读顺序。
+  var x=base+16,y=67,w=168,h=31+order.length*26;
+  ctx.fillStyle='rgba(8,12,17,0.82)';btnPath(x,y,w,h,7);ctx.fill();
+  ctx.textBaseline='middle';ctx.fillStyle='#8e9aa4';ctx.font='bold 9px sans-serif';ctx.textAlign='left';
+  ctx.fillText(state==='race'?'LIVE TIMING · '+FIELD_SIZE+' CARS':'QUALIFYING · '+FIELD_SIZE+' CARS',x+10,y+14);
+  ctx.textAlign='right';ctx.fillText(state==='race'?'INTERVAL':'BEST LAP',x+w-9,y+14);
+  for(var i=0;i<order.length;i++){
+    var c=order[i],ry=y+31+i*26,humanColor=isHuman(c)?(c.human===2?'#6ee7ff':'#ffe14d'):null;
+    if(isHuman(c)){ctx.fillStyle=c.human===2?'rgba(50,180,220,0.20)':'rgba(225,6,0,0.28)';ctx.fillRect(x+2,ry,w-4,25);}
+    ctx.fillStyle=teamStyle(c).body;ctx.fillRect(x+5,ry+4,4,17);
+    ctx.fillStyle=humanColor||'#d5dce0';ctx.font='bold 12px sans-serif';ctx.textAlign='left';ctx.fillText('P'+(i+1),x+14,ry+13);
+    ctx.fillStyle=humanColor||'#f0f2f2';ctx.font='bold 13px sans-serif';ctx.fillText(driverCode(c),x+55,ry+13);
+    ctx.fillStyle=humanColor||'#9eabb4';ctx.font='10px sans-serif';ctx.textAlign='right';
+    ctx.fillText(state==='race'?gapToAhead(c,order):(c.qBest?fmtT(c.qBest):'--:--'),x+w-8,ry+13);
+  }
+  ctx.textAlign='left';
+}
 function drawSplitTiming() {
   var y=H-SPLIT_BOTTOM,half=W/2,order=state==='race'?raceOrder():cars.slice().sort(function(a,b){return (a.qBest||999)-(b.qBest||999);});
+  // 两张独立完整榜单各归各的半屏；底部其他组件保持原位置。
+  drawSplitTimingTower(0,order);drawSplitTimingTower(half,order);
   ctx.fillStyle='rgba(7,11,16,0.97)';ctx.fillRect(0,y,W,SPLIT_BOTTOM);
   ctx.fillStyle='rgba(255,255,255,0.09)';ctx.fillRect(0,y,W,1);
-  // 总榜保持原来的单列样式，连续显示P1～P14；缩小编排在底部中央，绝不覆盖世界视口。
-  var tw=216,tx=CX-tw/2,rowH=10.2;
-  ctx.fillStyle='rgba(8,12,17,0.94)';btnPath(tx,y+4,tw,SPLIT_BOTTOM-10,6);ctx.fill();
-  ctx.textBaseline='middle';ctx.textAlign='left';ctx.fillStyle='#8e9aa4';ctx.font='bold 8px sans-serif';
-  ctx.fillText(state==='race'?'LIVE TIMING · '+FIELD_SIZE+' CARS':'QUALIFYING · '+FIELD_SIZE+' CARS',tx+9,y+15);
-  ctx.textAlign='right';ctx.fillText(state==='race'?'INTERVAL':'BEST LAP',tx+tw-8,y+15);
-  for(var row=0;row<order.length;row++){
-    var c=order[row],ry=y+29+row*rowH,human=isHuman(c),hc=human?(c.human===2?'#6ee7ff':'#ffe14d'):null;
-    if(human){ctx.fillStyle=c.human===2?'rgba(50,180,220,0.20)':'rgba(244,211,94,0.13)';ctx.fillRect(tx+2,ry-rowH/2,tw-4,rowH);}
-    ctx.fillStyle=teamStyle(c).body;ctx.fillRect(tx+6,ry-4,3,8);
-    ctx.textAlign='left';ctx.fillStyle=hc||'#c8d3de';ctx.font='bold 8px sans-serif';ctx.fillText('P'+(row+1),tx+15,ry);
-    ctx.fillStyle=hc||'#edf1f1';ctx.font='bold 9px sans-serif';ctx.fillText(driverCode(c),tx+51,ry);
-    ctx.textAlign='right';ctx.fillStyle=hc||'#9eabb4';ctx.font='8px sans-serif';
-    ctx.fillText(state==='race'?gapToAhead(c,order):(c.qBest?fmtT(c.qBest):'--:--'),tx+tw-8,ry);
-  }
-  // 小地图与车损分列总榜两侧，不再把名次按屏幕拆成两组。
   for(var side=0;side<2;side++){
     var focus=side===0?player():player2(),color=side===0?'#ffe14d':'#6ee7ff';
-    ctx.fillStyle=color;ctx.font='bold 11px sans-serif';ctx.textAlign=side===0?'left':'right';
+    ctx.fillStyle=color;ctx.font='bold 11px sans-serif';ctx.textAlign=side===0?'left':'right';ctx.textBaseline='middle';
     ctx.fillText('P'+(side+1)+' '+driverCode(focus)+(side===0?' · 左屏':' · 右屏'),side===0?18:W-18,y+17);
     drawSplitDamage(focus,side===0?18:W-148,y+40,130);
     drawSplitMap(focus,side===0?164:676,y+30,260,132);
