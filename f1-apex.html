@@ -19,8 +19,10 @@
 </div>
 <script>
 /* ============================================================
-   极速弯心 APEX RACER · v0.31.0
+   极速弯心 APEX RACER · v0.32.0
    现代 F1：双人左右独立分屏 + 七队十四车 + 五档难度 + 五站生涯
+   v0.32.0：玩家真实转向改为连续指数输入，按下柔和建立、松开平滑回正、反向连续经过零点；
+          前轮视觉与车身物理共用同一转向量，弯中减速和侧滑随转向力度渐变；刹车保持直接
    v0.31.0：左右半屏各复制一张单人原样式榜单，位置、尺寸、字号与P1～P14顺序一致；
           只调整榜单，底部小地图、车损和玩家标识保持v0.30.0的位置不变
    v0.30.0：双人榜单曾改为底部中央的缩小单列总榜，本版按反馈替换为左右两张完整榜单
@@ -500,7 +502,7 @@ var cars = [];
 function resetDamage(c) {
   c.dmg = { front:0, rear:0, body:0, tyres:0 };
   c.hitFlash = 0; c.damageNotice = ''; c.damageNoticeT = 0;
-  c.steerVis = 0; c.braking = false; c.brakeForce = 0;
+  c.steerVis = 0; c.steerInput = 0; c.braking = false; c.brakeForce = 0;
 }
 function mkCar(i, gx, gy) {
   var c = {
@@ -776,6 +778,15 @@ function slipTopSpeed(base, c) {          // 动态尾流：当前基础极速 �
 }
 
 // ---------- 物理（向量模型：纵向油门 + 横向抓地甩尾） ----------
+function smoothPlayerSteer(c,dt) {
+  var target=(kL(c)?-1:0)+(kR(c)?1:0),current=c.steerInput||0;
+  // 建立稍柔和、回正稍快、反向切换连续经过零点；指数响应不依赖键盘重复率或帧率。
+  var rate=target===0?11:(current*target<0?10:8);
+  current+=(target-current)*(1-Math.exp(-rate*dt));
+  if(Math.abs(current)<0.0001&&target===0)current=0;
+  c.steerInput=current;c.steerVis=current;         // 前轮视觉与真实车身转向使用同一输入
+  return current;
+}
 function stepCar(c, dt, isPlayer) {
   c.hitFlash = Math.max(0, (c.hitFlash || 0) - dt);
   c.damageNoticeT = Math.max(0, (c.damageNoticeT || 0) - dt);
@@ -783,24 +794,24 @@ function stepCar(c, dt, isPlayer) {
   var ns = nearestSeg(c.x, c.y);
   var onRoad = ns.d < ROAD_HALF + 8;
   var surface = onRoad ? 'road' : surfaceAt(c.x, c.y);
+  var steer = 0;
 
   if (isPlayer) {
     c.braking = !!kD(c);
-    c.steerVis += (((kL(c) ? -1 : 0) + (kR(c) ? 1 : 0)) - c.steerVis) * Math.min(1, dt * 12);
+    steer = smoothPlayerSteer(c,dt);
     if (kU(c)) c.speed += (onRoad ? 150 * (1 + 0.13 * (c.slipStr || 0)) : 45) * dmgAccel(c) * dt;
-    if (kD(c)) c.speed -= 430 * dt;                   // F1 刹车很猛
+    if (kD(c)) c.speed -= 430 * dt;                   // 刹车保持直接，不给制动增加延迟
   }
   c.speed -= c.speed * 0.22 * dt;
   var cap = slipTopSpeed(330 * dmgTopSpeed(c), c);
   if (c.speed > cap) c.speed -= (c.speed - cap) * 2.5 * dt + 30 * dt;
   if (c.speed < 0) c.speed = 0;
 
-  var steer = 0;
-  if (isPlayer) { if (kL(c)) steer -= 1; if (kR(c)) steer += 1; }
   var steerRate = (3.0 - Math.min(c.speed / 330, 1) * 1.1) * (0.82 + 0.18 * dmgGrip(c));
   var dA = steer * steerRate * dt;
   c.angle += dA;
-  if (steer) c.speed -= c.speed * 0.32 * dt;
+  var steerAmount=Math.abs(steer);
+  if (steerAmount>0.0001) c.speed -= c.speed * 0.32 * steerAmount * dt;
   c.latS += steer * c.speed * dA * 0.9;
   c.latS -= c.latS * Math.min(1, (onRoad ? 9 * dmgGrip(c) : 3.2) * dt);
 
@@ -827,7 +838,7 @@ function stepCar(c, dt, isPlayer) {
       var sg = nearestSeg(c.x, c.y);
       var a2 = TRACK[sg.i], b2 = TRACK[(sg.i+1) % SEGN];
       c.angle = Math.atan2(b2[1] - a2[1], b2[0] - a2[0]);
-      c.speed = 0; c.latS = 0; c.offT = 0;
+      c.speed = 0; c.latS = 0; c.steerInput = 0; c.steerVis = 0; c.offT = 0;
       beep(440, 0.12, 0.05);
     }
   } else c.offT = 0;
@@ -852,7 +863,7 @@ function stepCar(c, dt, isPlayer) {
     if (c.lap > TOTAL_LAPS && !c.finished) {
       c.finished = true; c.finishT = raceT;
       // 冲线即退场：保留成绩对象，但不再移动、碰撞、提供尾流或改变实时名次
-      c.speed = 0; c.latS = 0; c.slipFrom = null; c.slipStr = 0; c.slip = false; c.braking = false;
+      c.speed = 0; c.latS = 0; c.steerInput = 0; c.steerVis = 0; c.slipFrom = null; c.slipStr = 0; c.slip = false; c.braking = false;
     }
   } else if (ns.i > 2) {
     c.lastSeg = ns.i;
@@ -1510,7 +1521,7 @@ function update(dt) {
   for (var i = 0; i < cars.length; i++) {
     var c = cars[i];
     if (c.finished) {
-      c.speed = 0; c.latS = 0; c.slipFrom = null; c.slipStr = 0; c.slip = false; c.braking = false;
+      c.speed = 0; c.latS = 0; c.steerInput = 0; c.steerVis = 0; c.slipFrom = null; c.slipStr = 0; c.slip = false; c.braking = false;
       continue;                                   // 成绩仍保留，车辆本身已经退出比赛世界
     }
     var sf = slipCheck(c);
